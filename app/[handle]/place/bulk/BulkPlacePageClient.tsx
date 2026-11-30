@@ -158,7 +158,7 @@ export default function BulkPlacePageClient({
   const [cardDupMatches, setCardDupMatches] = useState<Record<string, { id: string; title: string; city: string } | null>>({});
   const [cardDupDismissed, setCardDupDismissed] = useState<Record<string, boolean>>({});
 
-  function checkCardDuplicate(draftId: string, name: string, city: string) {
+  function checkCardDuplicate(draftId: string, name: string, city: string, address: string) {
     if (dupTimers.current[draftId]) clearTimeout(dupTimers.current[draftId]);
     if (cardDupDismissed[draftId] || name.trim().length < 2 || city.trim().length < 2) {
       setCardDupMatches((prev) => ({ ...prev, [draftId]: null }));
@@ -166,11 +166,33 @@ export default function BulkPlacePageClient({
     }
     dupTimers.current[draftId] = setTimeout(async () => {
       try {
-        const res = await fetch(
-          `/api/listings/check-duplicate?name=${encodeURIComponent(name.trim())}&city=${encodeURIComponent(city.trim())}`
-        );
+        const params = new URLSearchParams({ name: name.trim(), city: city.trim() });
+        if (address.trim()) params.set("address", address.trim());
+        const res = await fetch(`/api/listings/check-duplicate?${params.toString()}`);
         const data = await res.json();
         setCardDupMatches((prev) => ({ ...prev, [draftId]: data.matched ?? null }));
+      } catch {
+        // silent fail
+      }
+    }, 500);
+  }
+
+  // ── Per-card steward-email warning (non-blocking) ──
+  const emailTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const [cardEmailMatches, setCardEmailMatches] = useState<Record<string, { id: string; title: string; city: string }[]>>({});
+  const [cardEmailDismissed, setCardEmailDismissed] = useState<Record<string, boolean>>({});
+
+  function checkCardStewardEmail(draftId: string, email: string) {
+    if (emailTimers.current[draftId]) clearTimeout(emailTimers.current[draftId]);
+    if (cardEmailDismissed[draftId] || !email.trim().includes("@")) {
+      setCardEmailMatches((prev) => ({ ...prev, [draftId]: [] }));
+      return;
+    }
+    emailTimers.current[draftId] = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/listings/check-steward-email?email=${encodeURIComponent(email.trim())}`);
+        const data = await res.json();
+        setCardEmailMatches((prev) => ({ ...prev, [draftId]: Array.isArray(data.matches) ? data.matches : [] }));
       } catch {
         // silent fail
       }
@@ -315,9 +337,16 @@ export default function BulkPlacePageClient({
       if (draft) {
         if (field === "business_name") {
           setCardDupDismissed((prev) => ({ ...prev, [id]: false }));
-          checkCardDuplicate(id, value as string, draft.city);
+          checkCardDuplicate(id, value as string, draft.city, draft.address);
         } else if (field === "city") {
-          checkCardDuplicate(id, draft.business_name, value as string);
+          setCardDupDismissed((prev) => ({ ...prev, [id]: false }));
+          checkCardDuplicate(id, draft.business_name, value as string, draft.address);
+        } else if (field === "address") {
+          setCardDupDismissed((prev) => ({ ...prev, [id]: false }));
+          checkCardDuplicate(id, draft.business_name, draft.city, value as string);
+        } else if (field === "steward_email") {
+          setCardEmailDismissed((prev) => ({ ...prev, [id]: false }));
+          checkCardStewardEmail(id, value as string);
         }
       }
       return updated;
@@ -676,6 +705,15 @@ export default function BulkPlacePageClient({
                   const isPlaced = draft.status === "placed";
                   const isPlacing = draft.status === "placing";
                   const isError = draft.status === "error";
+                  // At least one practice, and either a real steward email or an
+                  // explicit "no public email" selection — both required before
+                  // Place is enabled, so a card can't silently skip outreach or
+                  // fail validation only after an attempt (see FLIGHT-READINESS.md
+                  // known gaps).
+                  const hasValidEmailChoice =
+                    draft.no_public_email || draft.steward_email.trim().includes("@");
+                  const hasPractice = draft.practices.length > 0;
+
                   const canPlace =
                     draft.isMultiLocation && draft.multiLocationType === "same_team"
                       ? !!(
@@ -683,6 +721,8 @@ export default function BulkPlacePageClient({
                           draft.city.trim() &&
                           draft.state.trim() &&
                           draft.category.length > 0 &&
+                          hasPractice &&
+                          hasValidEmailChoice &&
                           draft.extraLocations.length > 0 &&
                           draft.extraLocations.every((l) => l.city.trim() && l.state.trim())
                         )
@@ -691,7 +731,9 @@ export default function BulkPlacePageClient({
                           draft.city.trim() &&
                           draft.state.trim() &&
                           draft.address.trim() &&
-                          draft.category.length > 0
+                          draft.category.length > 0 &&
+                          hasPractice &&
+                          hasValidEmailChoice
                         );
 
                   return (
@@ -1147,13 +1189,61 @@ export default function BulkPlacePageClient({
                                 <input style={inputStyle} value={draft.website} onChange={(e) => updateDraft(draft.id, "website", e.target.value)} disabled={isPlacing} />
                               </div>
                               <div>
-                                <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "#0d2a4a", display: "block", marginBottom: 4 }}>Steward email (optional)</label>
+                                <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "#0d2a4a", display: "block", marginBottom: 4 }}>
+                                  Steward email{" "}
+                                  <span style={{ fontWeight: 400, color: draft.no_public_email ? "#6b7c94" : "#9b2222" }}>
+                                    {draft.no_public_email ? "(not needed — no public email checked)" : "(required, unless no public email)"}
+                                  </span>
+                                </label>
                                 <input
                                   style={{ ...inputStyle, opacity: draft.no_public_email ? 0.4 : 1 }}
                                   value={draft.steward_email}
                                   onChange={(e) => updateDraft(draft.id, "steward_email", e.target.value)}
                                   disabled={isPlacing || draft.no_public_email}
                                 />
+                                {(() => {
+                                  if (draft.no_public_email) return null;
+                                  const trimmedEmail = draft.steward_email.trim().toLowerCase();
+                                  if (!trimmedEmail) return null;
+                                  const dbMatches = cardEmailMatches[draft.id] ?? [];
+                                  const batchMatches = drafts.filter(
+                                    (d) => d.id !== draft.id && d.steward_email.trim().toLowerCase() === trimmedEmail
+                                  );
+                                  if (cardEmailDismissed[draft.id] || (dbMatches.length === 0 && batchMatches.length === 0)) return null;
+                                  return (
+                                    <div
+                                      style={{
+                                        marginTop: 6,
+                                        padding: "9px 12px",
+                                        borderRadius: 8,
+                                        background: "rgba(220,235,255,0.95)",
+                                        border: "1px solid rgba(100,150,220,0.35)",
+                                        fontSize: "0.78rem",
+                                        color: "#2a4a6b",
+                                        display: "flex",
+                                        alignItems: "flex-start",
+                                        gap: 8,
+                                      }}
+                                    >
+                                      <span style={{ flex: 1 }}>
+                                        This email is already used by{" "}
+                                        {[
+                                          ...dbMatches.map((m) => `${m.title} (${m.city})`),
+                                          ...batchMatches.map((d) => `${d.business_name || "another card in this batch"}`),
+                                        ].join(", ")}
+                                        . If that&apos;s an intentional shared contact, no action needed — this is just a heads-up.
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setCardEmailDismissed((prev) => ({ ...prev, [draft.id]: true }))}
+                                        style={{ background: "none", border: "none", color: "#2a4a6b", cursor: "pointer", fontSize: "0.9rem", lineHeight: 1, padding: 0 }}
+                                        aria-label="Dismiss"
+                                      >
+                                        ×
+                                      </button>
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             </div>
 
@@ -1218,7 +1308,9 @@ export default function BulkPlacePageClient({
 
                             {/* Practice pills */}
                             <div>
-                              <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "#0d2a4a", display: "block", marginBottom: 6 }}>Practices / Values</label>
+                              <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "#0d2a4a", display: "block", marginBottom: 6 }}>
+                                Practices / Values <span style={{ fontWeight: 400, color: "#9b2222" }}>(at least one required)</span>
+                              </label>
                               <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                                 {PRACTICES.map((prac) => {
                                   const sel = draft.practices.includes(prac);

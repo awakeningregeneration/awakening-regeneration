@@ -3,6 +3,7 @@ import { randomBytes } from "crypto";
 import { supabaseAdmin } from "@/app/lib/supabaseAdmin";
 import { getSeederSession } from "@/app/lib/seederAuth";
 import { toTitleCase, normalizeState, normalizeCounty, normalizeCity, normalizeName } from "@/app/lib/normalize";
+import { findDuplicateLocations } from "@/app/lib/duplicateCheck";
 
 // Server-only geocoding token — never bundled to the browser, distinct
 // from NEXT_PUBLIC_MAPBOX_TOKEN which is scoped to map display only.
@@ -224,6 +225,43 @@ export async function POST(req: Request) {
     }
   }
 
+  // ── Duplicate check (primary address AND every location in body.locations,
+  // against both existing listings and their linked listing_locations rows)
+  // — done before geocoding so a rejected duplicate never spends a paid
+  // Mapbox Permanent Geocoding call. ──
+  if (!override_do_not_list) {
+    const candidates = [
+      { city, address },
+      ...(Array.isArray(body.locations)
+        ? body.locations.map((loc: { city?: string; address?: string }) => ({
+            city: loc.city,
+            address: loc.address,
+          }))
+        : []),
+    ];
+
+    const dupeMatches = await findDuplicateLocations(supabaseAdmin, title, candidates);
+
+    if (dupeMatches.length > 0) {
+      const match = dupeMatches[0];
+      return NextResponse.json({
+        duplicate_found: true,
+        matched: {
+          id: match.listingId,
+          title: match.listingTitle,
+          city: match.matchedCity,
+          state: match.listingState,
+          county: match.listingCounty,
+          address: match.matchedAddress,
+          matchType: match.matchType,
+          // Which submitted location triggered this: 0 = the primary
+          // address, 1+ = that index into body.locations.
+          matchedInputIndex: match.index,
+        },
+      });
+    }
+  }
+
   // ── Normalize and geocode (county auto-derived) ──
 
   const normalizedCity = normalizeCity(city);
@@ -266,30 +304,7 @@ export async function POST(req: Request) {
   const removalToken = randomBytes(24).toString("base64url");
 
   // ── Insert listing ──
-
-  // ── Duplicate check (active listing with same name in same city) ──
-  if (!override_do_not_list) {
-    const normalizedForDupe = normalizeName(title);
-    const { data: existing } = await supabaseAdmin
-      .from("listings")
-      .select("id, title, city")
-      .eq("normalized_name", normalizedForDupe)
-      .ilike("city", normalizedCity)
-      .eq("status", "active")
-      .limit(1)
-      .maybeSingle();
-
-    if (existing) {
-      return NextResponse.json({
-        duplicate_found: true,
-        matched: {
-          id: existing.id,
-          title: existing.title,
-          city: existing.city,
-        },
-      });
-    }
-  }
+  // (Duplicate check now runs earlier, before geocoding — see above.)
 
   const { data: listing, error: insertError } = await supabaseAdmin
     .from("listings")

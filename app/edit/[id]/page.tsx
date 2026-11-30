@@ -1095,7 +1095,16 @@ function EditListingContent({ params }: Props) {
               setIsMultiLocation(e.target.checked);
               if (!e.target.checked) {
                 setMultiLocationType(null);
-                setExtraLocations([{ id: "loc-0", address: "", city: "", state: "" }]);
+                // Only reset extraLocations when there was never any real,
+                // DB-backed data to protect (a fresh single→multi
+                // exploration). If this listing loaded existing locations,
+                // leave them in memory untouched — unchecking just hides
+                // the editor; re-checking and picking "same team" below
+                // restores them rather than silently discarding what was
+                // loaded.
+                if (!hadExistingLocationsRef.current) {
+                  setExtraLocations([{ id: "loc-0", address: "", city: "", state: "" }]);
+                }
               }
             }}
             style={{ width: 16, height: 16, accentColor: "#FFD86B", cursor: "pointer" }}
@@ -1116,7 +1125,12 @@ function EditListingContent({ params }: Props) {
                   checked={multiLocationType === "independent"}
                   onChange={() => {
                     setMultiLocationType("independent");
-                    setExtraLocations([{ id: "loc-0", address: "", city: "", state: "" }]);
+                    // Same reasoning as the checkbox above — don't discard
+                    // loaded locations just because this radio was clicked;
+                    // only reset when there was nothing real to lose.
+                    if (!hadExistingLocationsRef.current) {
+                      setExtraLocations([{ id: "loc-0", address: "", city: "", state: "" }]);
+                    }
                   }}
                   style={{ accentColor: "#FFD86B" }}
                 />
