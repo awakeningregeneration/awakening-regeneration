@@ -4,10 +4,7 @@ import { supabaseAdmin } from "@/app/lib/supabaseAdmin";
 import { getSeederSession } from "@/app/lib/seederAuth";
 import { toTitleCase, normalizeState, normalizeCounty, normalizeCity, normalizeName } from "@/app/lib/normalize";
 import { findDuplicateLocations } from "@/app/lib/duplicateCheck";
-
-// Server-only geocoding token — never bundled to the browser, distinct
-// from NEXT_PUBLIC_MAPBOX_TOKEN which is scoped to map display only.
-const mapboxToken = process.env.MAPBOX_GEOCODING_TOKEN;
+import { geocodeLocation } from "@/app/lib/geocodePrimaryAddress";
 
 // Categories and practices for seeder placement form.
 // Note: these are intentionally not shared with the other submit forms
@@ -65,53 +62,6 @@ const VALID_PRACTICES = new Set([
   "Free-Range",
   "Organic Options",
 ]);
-
-/**
- * Geocode via Mapbox and extract county + state from the response context.
- * Returns { lng, lat, county, geocodedState } where county and geocodedState
- * are auto-derived from Mapbox context, not user-input.
- */
-async function geocodeLocation(params: {
-  address?: string;
-  city?: string;
-  state?: string;
-  zip?: string;
-}): Promise<{ lng: number; lat: number; county: string; geocodedState: string }> {
-  if (!mapboxToken) {
-    throw new Error("Mapbox token is not configured.");
-  }
-
-  // Strip PO Box addresses before geocoding — Mapbox misinterprets box numbers
-  // as street numbers and can pin to a wrong city. Geocode city+state only instead.
-  const PO_BOX_RE = /\bP\.?O\.?\s*Box\b|\bPost\s+Office\s+Box\b/i;
-  const safeAddress =
-    params.address && PO_BOX_RE.test(params.address) ? undefined : params.address;
-
-  const query = [safeAddress?.trim(), params.city?.trim(), params.state?.trim(), params.zip?.trim(), "USA"]
-    .filter(Boolean)
-    .join(", ");
-  if (!query) throw new Error("No location information provided for geocoding.");
-
-  // Results are stored long-term (listings.lng/lat) — Mapbox's Temporary
-  // Geocoding tier (the default) prohibits storing results for future use,
-  // so this call must use the v6 endpoint with permanent=true.
-  const url = `https://api.mapbox.com/search/geocode/v6/forward?q=${encodeURIComponent(query)}&access_token=${mapboxToken}&limit=1&permanent=true`;
-  const response = await fetch(url);
-  if (!response.ok) throw new Error("Failed to geocode location.");
-
-  const data = await response.json();
-  const feature = data?.features?.[0];
-  const coordinates = feature?.geometry?.coordinates;
-  if (!coordinates || coordinates.length < 2) throw new Error("Could not determine map coordinates.");
-
-  // Extract county/state from v6's named context object
-  let county = feature.properties?.context?.district?.name || "";
-  county = county.replace(/\s+County$/i, "").trim();
-
-  const geocodedStateName: string = feature.properties?.context?.region?.name ?? "";
-
-  return { lng: coordinates[0], lat: coordinates[1], county, geocodedState: geocodedStateName };
-}
 
 export async function POST(req: Request) {
   const session = getSeederSession(req);

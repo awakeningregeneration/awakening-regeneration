@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/app/lib/supabaseAdmin";
 import { getSeederSession } from "@/app/lib/seederAuth";
 import { normalizeState, normalizeCounty, normalizeCity } from "@/app/lib/normalize";
-import { syncListingLocations } from "@/app/lib/resolveLocationCoordinates";
+import { prepareLocationSync, applyLocationSync, type LocationSyncPlan } from "@/app/lib/resolveLocationCoordinates";
+import { resolvePrimaryAddressChange, GeocodeStateMismatchError } from "@/app/lib/geocodePrimaryAddress";
 
 /**
  * POST /api/seeder/save-listing
@@ -50,7 +51,9 @@ export async function POST(req: Request) {
     // ── Verify this seeder placed this listing ──
     const { data: listing } = await supabaseAdmin
       .from("listings")
-      .select("placed_by_seeder_id, steward_email, no_public_email, last_outreach_at, removal_token")
+      .select(
+        "placed_by_seeder_id, steward_email, no_public_email, last_outreach_at, removal_token, address, city, state, county, lat, lng"
+      )
       .eq("id", listingId)
       .single();
 
@@ -109,20 +112,83 @@ export async function POST(req: Request) {
         : [];
     }
 
-    if (Object.keys(update).length === 0) {
+    // ── Resolve primary-address geocoding before any mutation ──
+    // Partial payloads are merged with the stored row first, so
+    // comparison and geocoding always see the complete address, never
+    // just whatever subset this request happened to touch.
+    const mergedAddress = body.address !== undefined ? body.address : listing.address;
+    const mergedCity = body.city !== undefined ? body.city : listing.city;
+    const mergedState = body.state !== undefined ? body.state : listing.state;
+    const mergedZip = typeof body.zip === "string" ? body.zip : "";
+
+    let geocodeResult;
+    try {
+      geocodeResult = await resolvePrimaryAddressChange(
+        { address: listing.address, city: listing.city, state: listing.state, zip: "" },
+        { address: mergedAddress, city: mergedCity, state: mergedState, zip: mergedZip }
+      );
+    } catch (err) {
+      if (err instanceof GeocodeStateMismatchError) {
+        return NextResponse.json(
+          { error: err.message, code: "geocode_state_mismatch", geocodedState: err.geocodedState, geocodedCounty: err.geocodedCounty },
+          { status: 422 }
+        );
+      }
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : "Geocoding failed." },
+        { status: 400 }
+      );
+    }
+
+    if (geocodeResult.changed) {
+      update.lat = geocodeResult.lat;
+      update.lng = geocodeResult.lng;
+      if (geocodeResult.countyReliable) {
+        // Address changed and geocoding verified a county — this
+        // overrides any raw county text submitted in the same request,
+        // since county accuracy depends on the verified address match.
+        update.county = normalizeCounty(geocodeResult.county) || null;
+      }
+      // If not reliable: leave `update.county` exactly as the normal
+      // per-field logic above already set it (from body.county if
+      // submitted, otherwise untouched) — never fabricate a county
+      // from an unreliable geocode, and never erase an existing one.
+    }
+
+    // ── Resolve secondary-location geocoding before any mutation ──
+    // Unlike the apply phase below, a resolve-phase failure here
+    // aborts the entire request — including the primary address write
+    // above, which hasn't happened yet. A geocode failure for one part
+    // of a save must not leave the other part silently applied.
+    const locationsPayload = body.locations;
+    let locationPlan: LocationSyncPlan | null = null;
+    if (Array.isArray(locationsPayload)) {
+      try {
+        locationPlan = await prepareLocationSync(supabaseAdmin, listingId, locationsPayload);
+      } catch (locErr) {
+        return NextResponse.json(
+          { error: locErr instanceof Error ? locErr.message : "Failed to resolve location coordinates." },
+          { status: 400 }
+        );
+      }
+    }
+
+    if (Object.keys(update).length === 0 && !locationPlan) {
       return NextResponse.json({ success: true, no_changes: true });
     }
 
-    const { error: updateErr } = await supabaseAdmin
-      .from("listings")
-      .update(update)
-      .eq("id", listingId);
+    if (Object.keys(update).length > 0) {
+      const { error: updateErr } = await supabaseAdmin
+        .from("listings")
+        .update(update)
+        .eq("id", listingId);
 
-    if (updateErr) {
-      return NextResponse.json(
-        { error: updateErr.message },
-        { status: 500 }
-      );
+      if (updateErr) {
+        return NextResponse.json(
+          { error: updateErr.message },
+          { status: 500 }
+        );
+      }
     }
 
     // ── Auto-trigger Email 1 if email is now present and letter was never sent ──
@@ -159,13 +225,27 @@ export async function POST(req: Request) {
         });
     }
 
-    // ── Update listing_locations for multi-location listings ──
-    const locationsPayload = body.locations;
-    if (Array.isArray(locationsPayload)) {
+    // ── Apply the already-resolved listing_locations plan ──
+    // By this point the primary listing fields (if any) have already
+    // been written — these two writes are not one database transaction,
+    // so an apply failure here can't be rolled back. It must still be
+    // reported rather than returned as success, so the caller knows to
+    // retry (retrying is safe: see applyLocationSync's duplicate-id
+    // handling).
+    if (locationPlan) {
       try {
-        await syncListingLocations(supabaseAdmin, listingId, locationsPayload);
+        await applyLocationSync(supabaseAdmin, listingId, locationPlan);
       } catch (locErr) {
-        console.error("listing_locations update failed (non-blocking):", locErr);
+        console.error("listing_locations apply failed:", locErr);
+        return NextResponse.json(
+          {
+            error:
+              "Listing details were saved, but location updates failed to apply: " +
+              (locErr instanceof Error ? locErr.message : "unknown error"),
+            partial: true,
+          },
+          { status: 500 }
+        );
       }
     }
 

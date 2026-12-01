@@ -149,10 +149,33 @@ export async function resolveLocationCoordinates(
   return { resolved, existingIds };
 }
 
+export type LocationSyncPlan =
+  | { kind: "clear" }
+  | { kind: "replace"; inserts: ResolvedLocation[]; existingIds: string[] };
+
 /**
- * Applies a submitted locations array to listing_locations for one
- * listing: resolves coordinates (reusing/geocoding as above), then
- * writes the result safely.
+ * Resolution phase only — no writes. Call this before any database
+ * mutation (including the primary listing's own update), so a failed
+ * geocode here is caught while the database is still untouched. A
+ * submitted array of 0 or 1 locations means "no secondary locations" -
+ * listing_locations holds only the secondary ones (the primary
+ * address/coords live on `listings` itself) - so the plan is simply to
+ * clear every existing row for this listing.
+ */
+export async function prepareLocationSync(
+  supabase: SupabaseClient,
+  listingId: string,
+  incoming: IncomingLocation[]
+): Promise<LocationSyncPlan> {
+  if (incoming.length > 1) {
+    const { resolved, existingIds } = await resolveLocationCoordinates(supabase, listingId, incoming);
+    return { kind: "replace", inserts: resolved, existingIds };
+  }
+  return { kind: "clear" };
+}
+
+/**
+ * Write phase for a plan already produced by prepareLocationSync.
  *
  * Insert-before-delete, not delete-then-insert: the replacement rows
  * are written first, and the originals are only removed — by their
@@ -167,32 +190,21 @@ export async function resolveLocationCoordinates(
  *
  * Both failure modes throw (never silently swallowed) so the caller's
  * catch block actually logs them.
- *
- * A submitted array of 0 or 1 locations means "no secondary locations" -
- * listing_locations holds only the secondary ones (the primary address/
- * coords live on `listings` itself), so every existing row for this
- * listing is simply deleted.
  */
-export async function syncListingLocations(
+export async function applyLocationSync(
   supabase: SupabaseClient,
   listingId: string,
-  incoming: IncomingLocation[]
+  plan: LocationSyncPlan
 ): Promise<void> {
-  if (incoming.length > 1) {
-    const { resolved: inserts, existingIds } = await resolveLocationCoordinates(
-      supabase,
-      listingId,
-      incoming
-    );
-
-    const { error: insertErr } = await supabase.from("listing_locations").insert(inserts);
+  if (plan.kind === "replace") {
+    const { error: insertErr } = await supabase.from("listing_locations").insert(plan.inserts);
     if (insertErr) throw insertErr;
 
-    if (existingIds.length > 0) {
+    if (plan.existingIds.length > 0) {
       const { error: deleteErr } = await supabase
         .from("listing_locations")
         .delete()
-        .in("id", existingIds);
+        .in("id", plan.existingIds);
       if (deleteErr) throw deleteErr;
     }
   } else {
@@ -202,4 +214,15 @@ export async function syncListingLocations(
       .eq("listing_id", listingId);
     if (deleteErr) throw deleteErr;
   }
+}
+
+/** Convenience wrapper combining both phases, for callers that don't
+ * need to interleave location resolution with other writes. */
+export async function syncListingLocations(
+  supabase: SupabaseClient,
+  listingId: string,
+  incoming: IncomingLocation[]
+): Promise<void> {
+  const plan = await prepareLocationSync(supabase, listingId, incoming);
+  await applyLocationSync(supabase, listingId, plan);
 }
