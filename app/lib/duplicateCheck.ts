@@ -41,7 +41,7 @@ export type DuplicateMatch = {
   confidence: "address" | "city_only";
 };
 
-function normalizeAddress(value?: string | null): string {
+export function normalizeAddress(value?: string | null): string {
   if (!value) return "";
   return value.trim().toLowerCase().replace(/\s+/g, " ");
 }

@@ -2,24 +2,7 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/app/lib/supabaseAdmin";
 import { getSeederSession } from "@/app/lib/seederAuth";
 import { normalizeState, normalizeCounty, normalizeCity } from "@/app/lib/normalize";
-
-// Server-only geocoding token — never bundled to the browser, distinct
-// from NEXT_PUBLIC_MAPBOX_TOKEN which is scoped to map display only.
-const mapboxToken = process.env.MAPBOX_GEOCODING_TOKEN;
-
-// Result is stored long-term (listing_locations.lat/lng) — Mapbox's
-// Temporary Geocoding tier (the default) prohibits storing results for
-// future use, so this call must use the v6 endpoint with permanent=true.
-async function geocodeForEdit(city: string, state: string): Promise<{ lat: number; lng: number }> {
-  if (!mapboxToken) throw new Error("No Mapbox token");
-  const query = encodeURIComponent(`${city}, ${state}, USA`);
-  const url = `https://api.mapbox.com/search/geocode/v6/forward?q=${query}&access_token=${mapboxToken}&limit=1&permanent=true`;
-  const res = await fetch(url);
-  const data = await res.json();
-  const coordinates = data?.features?.[0]?.geometry?.coordinates;
-  if (!coordinates) throw new Error(`Could not geocode ${city}, ${state}`);
-  return { lng: coordinates[0], lat: coordinates[1] };
-}
+import { syncListingLocations } from "@/app/lib/resolveLocationCoordinates";
 
 /**
  * POST /api/seeder/save-listing
@@ -178,24 +161,9 @@ export async function POST(req: Request) {
 
     // ── Update listing_locations for multi-location listings ──
     const locationsPayload = body.locations;
-    if (Array.isArray(locationsPayload) && locationsPayload.length > 1) {
+    if (Array.isArray(locationsPayload)) {
       try {
-        // Geocode all locations first — if any fail, we abort before touching the DB
-        const inserts = await Promise.all(
-          locationsPayload.map(async (loc: { address?: string; city?: string; state?: string }) => {
-            const coords = await geocodeForEdit(loc.city?.trim() || "", loc.state?.trim() || "");
-            return {
-              listing_id: listingId,
-              address: loc.address?.trim() || null,
-              city: loc.city?.trim() || "",
-              state: loc.state?.trim() || "",
-              lat: coords.lat,
-              lng: coords.lng,
-            };
-          })
-        );
-        await supabaseAdmin.from("listing_locations").delete().eq("listing_id", listingId);
-        await supabaseAdmin.from("listing_locations").insert(inserts);
+        await syncListingLocations(supabaseAdmin, listingId, locationsPayload);
       } catch (locErr) {
         console.error("listing_locations update failed (non-blocking):", locErr);
       }
