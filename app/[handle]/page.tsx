@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { supabaseAdmin } from "@/app/lib/supabaseAdmin";
 import { getSeederSessionFromCookieValue } from "@/app/lib/seederAuth";
+import { summarizeSeederCompensation } from "@/app/lib/seederCompensation";
 import DashboardClient from "./DashboardClient";
 
 /**
@@ -63,13 +64,38 @@ export default async function SeederDashboardPage({
     .select("id, listing_id, amount_cents, payout_status, created_at")
     .eq("seeder_id", session.seeder_id);
 
+  // ── Compensation ──
+  const { data: referrals } = await supabaseAdmin
+    .from("seeder_referrals")
+    .select(
+      "id, tier, amount, payout_amount, months_confirmed, refunded_cents, needs_review, status, source, founder_name, created_at"
+    )
+    .eq("seeder_id", session.seeder_id)
+    .order("created_at", { ascending: false });
+
+  const { data: payouts } = await supabaseAdmin
+    .from("seeder_payouts")
+    .select("id, amount_cents, method, paid_at, notes")
+    .eq("seeder_id", session.seeder_id)
+    .order("paid_at", { ascending: false });
+
+  const compensationSummary = summarizeSeederCompensation(referrals || []);
+  const paidOutCents = (payouts || []).reduce((sum, p) => sum + p.amount_cents, 0);
+  const outstandingCents = Math.max(0, compensationSummary.confirmedEarnedCents - paidOutCents);
+
   return (
     <DashboardClient
       handle={handle}
       seederName={seeder.name || "Seeder"}
-      referralCode={seeder.referral_code || null}
       placements={placements || []}
       credits={credits || []}
+      compensation={{
+        ...compensationSummary,
+        paidOutCents,
+        outstandingCents,
+        referrals: referrals || [],
+        payouts: payouts || [],
+      }}
     />
   );
 }

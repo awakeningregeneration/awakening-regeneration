@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono, Dancing_Script } from "next/font/google";
 import "./globals.css";
 import NorthStarNav from "@/app/components/NorthStarNav";
+import ReferralCapture from "@/app/components/ReferralCapture";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -69,6 +70,7 @@ export default function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} ${dancingScript.variable} antialiased`}
       >
+        <ReferralCapture />
         <NorthStarNav />
         {children}
       </body>

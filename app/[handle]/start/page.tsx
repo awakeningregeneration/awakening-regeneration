@@ -4,6 +4,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { supabaseAdmin } from "@/app/lib/supabaseAdmin";
 import { getSeederSessionFromCookieValue } from "@/app/lib/seederAuth";
+import { getPublishedContent } from "@/app/lib/seederContent";
 import StartPageClient from "./StartPageClient";
 
 export default async function StartPage({
@@ -37,12 +38,21 @@ export default async function StartPage({
     redirect(`/${handle}/login`);
   }
 
-  // Read orientation markdown
-  const mdPath = join(process.cwd(), "SEEDER_ORIENTATION_DRAFT.md");
-  let markdown = readFileSync(mdPath, "utf-8");
+  // Orientation content: the published version from
+  // seeder_content_versions, falling back to the original file if
+  // nothing has been published yet (should not happen post-seed, but
+  // keeps this resilient regardless).
+  const fallbackMarkdown = readFileSync(
+    join(process.cwd(), "SEEDER_ORIENTATION_DRAFT.md"),
+    "utf-8"
+  );
+  const content = await getPublishedContent(supabaseAdmin, "orientation", {
+    subject: null,
+    body: fallbackMarkdown,
+  });
 
   // Substitute [your-handle] with actual handle
-  markdown = markdown.replace(/\[your-handle\]/g, handle);
+  const markdown = content.body.replace(/\[your-handle\]/g, handle);
 
   return (
     <StartPageClient

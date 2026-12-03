@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import DawningBrighter from "@/app/components/DawningBrighter";
+import { resolveReferralCode } from "@/app/lib/referralAttribution";
 
 const RANGES = [
   { value: "500-1000", label: "$500 – $1,000" },
@@ -130,6 +131,7 @@ export default function BridgePage() {
           email: email.trim(),
           giftRange,
           message: message.trim() || null,
+          referralCode: resolveReferralCode(null),
         }),
       });
 

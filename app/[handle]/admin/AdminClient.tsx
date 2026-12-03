@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import ConstellationAdmin from "./ConstellationAdmin";
 import AffiliatesAdmin from "./AffiliatesAdmin";
+import CompensationAdmin from "./CompensationAdmin";
 
 type Seeder = {
   id: string;
@@ -58,7 +59,7 @@ export default function AdminClient({
   const router = useRouter();
 
   // ── Tab state ──
-  const [activeTab, setActiveTab] = useState<"seeders" | "constellation" | "affiliates">("constellation");
+  const [activeTab, setActiveTab] = useState<"seeders" | "constellation" | "affiliates" | "compensation">("constellation");
 
   // ── Form state ──
   const [name, setName] = useState("");
@@ -283,9 +284,32 @@ export default function AdminClient({
             >
               ← Dashboard
             </Link>
-            {(["seeders", "constellation", "affiliates"] as const).map((tab) => {
+            <Link
+              href={`/${handle}/admin/preview`}
+              style={{
+                background: "transparent",
+                borderBottom: "2px solid transparent",
+                padding: "8px 18px",
+                fontSize: "0.9rem",
+                fontWeight: 400,
+                color: "#4a5d73",
+                textDecoration: "none",
+                marginBottom: -1,
+                display: "inline-block",
+              }}
+            >
+              Preview welcome &amp; orientation
+            </Link>
+            {(["seeders", "constellation", "affiliates", "compensation"] as const).map((tab) => {
               const active = activeTab === tab;
-              const label = tab === "seeders" ? "Seeders" : tab === "constellation" ? "Constellation" : "Affiliates";
+              const label =
+                tab === "seeders"
+                  ? "Seeders"
+                  : tab === "constellation"
+                    ? "Constellation"
+                    : tab === "affiliates"
+                      ? "Affiliates"
+                      : "Compensation";
               return (
                 <button
                   key={tab}
@@ -311,6 +335,7 @@ export default function AdminClient({
 
           {activeTab === "constellation" && <ConstellationAdmin handle={handle} />}
           {activeTab === "affiliates" && <AffiliatesAdmin />}
+          {activeTab === "compensation" && <CompensationAdmin />}
 
           {activeTab === "seeders" && (<>
 

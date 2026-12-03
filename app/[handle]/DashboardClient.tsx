@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import OutreachMessageDisplay from "@/app/components/OutreachMessageDisplay";
 import { buildOutreachMessage } from "@/app/lib/outreachTemplate";
+import SeederReferralPanel from "./SeederReferralPanel";
 
 type Placement = {
   id: string;
@@ -29,12 +30,51 @@ type Credit = {
   created_at: string;
 };
 
+type ReferralRow = {
+  id: string;
+  tier: string | null;
+  amount: number | null;
+  payout_amount: number | null;
+  months_confirmed: number | null;
+  refunded_cents: number | null;
+  needs_review: boolean | null;
+  status: string | null;
+  source: string | null;
+  founder_name: string | null;
+  created_at: string;
+};
+
+type PayoutRow = {
+  id: string;
+  amount_cents: number;
+  method: string;
+  paid_at: string;
+  notes: string | null;
+};
+
+type Compensation = {
+  confirmedEarnedCents: number;
+  projectedRemainingCents: number;
+  needsReviewCount: number;
+  paidOutCents: number;
+  outstandingCents: number;
+  referrals: ReferralRow[];
+  payouts: PayoutRow[];
+};
+
 type Props = {
   handle: string;
   seederName: string;
-  referralCode: string | null;
   placements: Placement[];
   credits: Credit[];
+  compensation: Compensation;
+};
+
+const SOURCE_LABELS: Record<string, string> = {
+  referral_link: "Contribution link",
+  listing_conversion: "Placed listing",
+  bridge_manual: "Bridge the Commons",
+  in_person_manual: "In-person (manual)",
 };
 
 const siteUrl =
@@ -119,9 +159,9 @@ function humanizeBounceInfo(info: string | null): string {
 export default function DashboardClient({
   handle,
   seederName,
-  referralCode,
   placements,
   credits,
+  compensation,
 }: Props) {
   const router = useRouter();
   const [copied, setCopied] = useState(false);
@@ -181,16 +221,6 @@ export default function DashboardClient({
     });
   }
 
-  // Suppress unused variable — referralCode reserved for future use
-  void referralCode;
-
-  function handleCopyLink() {
-    const url = `${siteUrl}/${handle}/join`;
-    navigator.clipboard.writeText(url).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
-  }
 
   // Derived counts for status summary
   const totalPlaced = placements.length;
@@ -475,6 +505,8 @@ export default function DashboardClient({
               Browse by county
             </Link>
           </div>
+
+          <SeederReferralPanel joinUrl={`${siteUrl}/${handle}/join`} />
 
           {/* ── (b) STATUS SUMMARY ── */}
           {totalPlaced > 0 && (
@@ -953,6 +985,165 @@ export default function DashboardClient({
             )}
           </div>
 
+          {/* ── (d2) COMPENSATION PANEL ── */}
+          <div
+            style={{
+              borderRadius: 18,
+              border: "1px solid rgba(100,150,220,0.2)",
+              background: "rgba(255,255,255,0.5)",
+              padding: "22px 22px 26px",
+              marginBottom: 28,
+            }}
+          >
+            <h3
+              style={{
+                fontSize: "1.05rem",
+                fontWeight: 650,
+                color: "#0d2a4a",
+                margin: "0 0 14px",
+              }}
+            >
+              Your compensation
+            </h3>
+
+            {compensation.needsReviewCount > 0 && (
+              <p
+                style={{
+                  fontSize: "0.85rem",
+                  color: "#8a5a2a",
+                  background: "rgba(255,216,107,0.25)",
+                  border: "1px solid rgba(255,216,107,0.5)",
+                  borderRadius: 10,
+                  padding: "8px 12px",
+                  margin: "0 0 14px",
+                  lineHeight: 1.5,
+                }}
+              >
+                {compensation.needsReviewCount === 1
+                  ? "1 contribution is under review and not yet included below."
+                  : `${compensation.needsReviewCount} contributions are under review and not yet included below.`}
+              </p>
+            )}
+
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
+                gap: 12,
+                marginBottom: 18,
+              }}
+            >
+              {[
+                { label: "Confirmed earned", value: compensation.confirmedEarnedCents },
+                { label: "Paid to you", value: compensation.paidOutCents },
+                { label: "Outstanding balance", value: compensation.outstandingCents },
+                { label: "Projected (not yet payable)", value: compensation.projectedRemainingCents },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  style={{
+                    borderRadius: 12,
+                    background: "rgba(13,42,74,0.04)",
+                    padding: "12px 14px",
+                  }}
+                >
+                  <div style={{ fontSize: "1.3rem", fontWeight: 700, color: "#0d2a4a" }}>
+                    ${(stat.value / 100).toFixed(2)}
+                  </div>
+                  <div style={{ fontSize: "0.78rem", color: "#5a6b80" }}>{stat.label}</div>
+                </div>
+              ))}
+            </div>
+
+            {compensation.referrals.length === 0 ? (
+              <p
+                style={{
+                  fontSize: "0.9rem",
+                  color: "#4a5d73",
+                  lineHeight: 1.6,
+                  fontStyle: "italic",
+                  margin: 0,
+                }}
+              >
+                Compensation accrues when someone joins or gives through your
+                link, or when a business you placed becomes a Founding
+                Steward. It appears here as it comes in.
+              </p>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {compensation.referrals.map((r) => (
+                  <div
+                    key={r.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "10px 14px",
+                      borderRadius: 10,
+                      border: "1px solid rgba(100,150,220,0.15)",
+                      background: "rgba(255,255,255,0.5)",
+                      fontSize: "0.9rem",
+                      gap: 10,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span style={{ color: "#0d2a4a" }}>
+                      {r.founder_name || "Anonymous"}
+                      <span style={{ color: "#5a6b80", fontWeight: 400 }}>
+                        {" — "}
+                        {SOURCE_LABELS[r.source || ""] || r.source}
+                      </span>
+                    </span>
+                    <span style={{ fontSize: "0.78rem", color: "#5a6b80", textAlign: "right" }}>
+                      {r.needs_review
+                        ? "Under review"
+                        : r.tier === "gift"
+                          ? "One-time gift"
+                          : r.status === "active"
+                            ? `${r.months_confirmed ?? 0}/12 months confirmed`
+                            : r.status === "canceled"
+                              ? `Canceled after ${r.months_confirmed ?? 0} month${r.months_confirmed === 1 ? "" : "s"}`
+                              : r.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {compensation.payouts.length > 0 && (
+              <div style={{ marginTop: 18 }}>
+                <h4
+                  style={{
+                    fontSize: "0.85rem",
+                    fontWeight: 650,
+                    color: "#5a6b80",
+                    margin: "0 0 8px",
+                  }}
+                >
+                  Payments received
+                </h4>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {compensation.payouts.map((p) => (
+                    <div
+                      key={p.id}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: "0.82rem",
+                        color: "#4a5d73",
+                      }}
+                    >
+                      <span>
+                        {new Date(p.paid_at).toLocaleDateString()} &middot; {p.method}
+                      </span>
+                      <span>${(p.amount_cents / 100).toFixed(2)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* ── (d1) CROSS-SEEDER VIEW LINK ── */}
           <div style={{ marginBottom: 24, textAlign: "center" }}>
             <Link
@@ -966,41 +1157,6 @@ export default function DashboardClient({
             >
               All placements across the commons &rarr;
             </Link>
-          </div>
-
-          {/* ── (d2) DIRECT INVITATION LINK ── */}
-          <div style={{ marginBottom: 24, textAlign: "center" }}>
-            <div
-              style={{
-                fontSize: "0.72rem",
-                fontWeight: 600,
-                color: "rgba(74,93,115,0.85)",
-                marginBottom: 6,
-                letterSpacing: "0.06em",
-                textTransform: "uppercase",
-              }}
-            >
-              Your direct invitation link
-            </div>
-            <button
-              onClick={handleCopyLink}
-              style={{
-                display: "inline-block",
-                padding: "7px 14px",
-                borderRadius: 8,
-                border: "1px solid rgba(138,109,42,0.2)",
-                background: "rgba(255,248,230,0.35)",
-                color: "rgba(138,109,42,0.7)",
-                fontSize: "0.78rem",
-                fontWeight: 600,
-                fontFamily: "monospace",
-                cursor: "pointer",
-                textAlign: "center",
-                transition: "all 0.15s",
-              }}
-            >
-              {copied ? "✓ Copied!" : `${siteUrl}/${handle}/join`}
-            </button>
           </div>
 
           {/* ── (e) FOOTER ── */}

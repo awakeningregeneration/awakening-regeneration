@@ -4,6 +4,7 @@ import { useEffect, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import DawningBrighter from "@/app/components/DawningBrighter";
+import { captureReferralCode, resolveReferralCode } from "@/app/lib/referralAttribution";
 
 const orbs: {
   left: string;
@@ -125,6 +126,7 @@ function JoinContent() {
   const [errorMessage, setErrorMessage] = useState("");
 
   useEffect(() => {
+    captureReferralCode(ref || null);
     if (ref) {
       localStorage.setItem("referral_code", ref);
     }
@@ -185,7 +187,7 @@ function JoinContent() {
       >
         <div style={{ marginBottom: 16, fontSize: "0.88rem" }}>
           <Link
-            href="/founders/bridge"
+            href={ref ? `/founders/bridge?ref=${encodeURIComponent(ref)}` : "/founders/bridge"}
             style={{
               color: "rgba(190,210,235,0.72)",
               textDecoration: "underline",
@@ -447,7 +449,7 @@ function JoinContent() {
                 work.
               </p>
               <Link
-                href="/founders/bridge"
+                href={ref ? `/founders/bridge?ref=${encodeURIComponent(ref)}` : "/founders/bridge"}
                 style={{
                   display: "inline-block",
                   padding: "10px 22px",
@@ -509,7 +511,7 @@ function JoinContent() {
                 body: JSON.stringify({
                   tier: tierObj?.tier ?? undefined,
                   oneTimeAmount: hasOneTime ? oneTimeAmount : undefined,
-                  referralCode: ref || undefined,
+                  referralCode: resolveReferralCode(ref || null),
                   wantsMail,
                 }),
               });
@@ -603,7 +605,7 @@ function JoinContent() {
             no transaction fees, just a personal conversation with Ren.
           </p>
           <Link
-            href="/founders/bridge"
+            href={ref ? `/founders/bridge?ref=${encodeURIComponent(ref)}` : "/founders/bridge"}
             style={{
               display: "inline-block",
               padding: "10px 22px",

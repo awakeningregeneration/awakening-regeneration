@@ -9,7 +9,7 @@ const NOTIFY_EMAIL = "founder@canarycommons.org";
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { name, email, giftRange, message } = body;
+    const { name, email, giftRange, message, referralCode } = body;
 
     // Validate required fields
     if (!name || typeof name !== "string" || name.trim().length < 1) {
@@ -35,6 +35,23 @@ export async function POST(request: Request) {
 
     const trimmedMessage =
       message && typeof message === "string" ? message.trim() || null : null;
+    const trimmedReferralCode =
+      typeof referralCode === "string" ? referralCode.trim() || null : null;
+
+    // Resolve the referral code to a seeder now, at inquiry time — so
+    // attribution survives even if the code is never looked up again
+    // until the gift is actually received, possibly much later.
+    let seederId: string | null = null;
+    if (trimmedReferralCode) {
+      const { data: seeder } = await supabaseAdmin
+        .from("seeders")
+        .select("id, active")
+        .ilike("referral_code", trimmedReferralCode)
+        .maybeSingle();
+      if (seeder?.active) {
+        seederId = seeder.id;
+      }
+    }
 
     // Save to database
     const { error: dbError } = await supabaseAdmin
@@ -44,6 +61,8 @@ export async function POST(request: Request) {
         email: email.trim(),
         gift_range: giftRange,
         message: trimmedMessage,
+        referral_code: trimmedReferralCode,
+        seeder_id: seederId,
       });
 
     if (dbError) {

@@ -78,7 +78,7 @@ export async function createSeeder(
     };
 
   // Send welcome email
-  const emailContent = seederWelcomeEmail({
+  const emailContent = await seederWelcomeEmail(supabaseAdmin, {
     name,
     handle: url_handle,
   });
@@ -139,7 +139,7 @@ export async function sendWelcome(
     };
 
   // Send email
-  const emailContent = seederWelcomeEmail({
+  const emailContent = await seederWelcomeEmail(supabaseAdmin, {
     name: seeder.name || "Seeder",
     handle: seeder.url_handle,
   });

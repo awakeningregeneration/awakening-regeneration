@@ -1,41 +1,58 @@
 /**
  * Seeder welcome email — sent manually by Ren when onboarding a new seeder.
  *
- * Introduces the seeder to their dashboard and direct invitation link.
- * Uses the table wrapper pattern matching welcomeFounder.ts (warm-cream register).
+ * Content is editable from /[handle]/admin/preview (the published row in
+ * `seeder_content_versions`), falling back to the original hardcoded
+ * content below if nothing has been published yet — this file's
+ * DEFAULT_SUBJECT/DEFAULT_BODY are that fallback, not the live content.
  */
 
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { getEmailHeader } from "./components/emailHeader";
+import { getPublishedContent, renderWelcomeEmailBody } from "@/app/lib/seederContent";
 
 const SITE_URL =
   process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.canarycommons.org";
 
-export function seederWelcomeEmail(options: {
-  name: string;
-  handle: string;
-}): { subject: string; html: string; text: string } {
-  const { name, handle } = options;
-
-  const dashboardUrl = `${SITE_URL}/${handle}`;
-  const joinUrl = `${SITE_URL}/${handle}/join`;
-
-  const subject = `Welcome, ${name}. Here's your seeder space.`;
-
-  const text = `Hi ${name},
+const DEFAULT_SUBJECT = "Welcome, {{name}}. Here's your seeder space.";
+const DEFAULT_BODY = `Hi {{name}},
 
 I'm so glad you're stepping into this. Canary Commons grows through people who care, and the work you're about to do — placing lights for businesses and organizations you know and find — is what makes the map real.
 
 Two links you'll want to keep:
 
 Your dashboard — this is your working space. Place new lights, track outreach, see the lights you've placed.
-${dashboardUrl}
+[DASHBOARD_BUTTON]
 
 Your direct invitation link — share this with anyone who wants to support Canary Commons as a Founder. They'll arrive through you.
-${joinUrl}
+[JOIN_LINK]
 
 When you visit your dashboard for the first time, you'll go through a short orientation — three things to know before placing your first light. Take your time with it. There's no hurry.
 
-If anything is unclear or feels off, just write me back. This is small enough that we're all still in the room together.
+If anything is unclear or feels off, just write me back. This is small enough that we're all still in the room together.`;
+
+export async function seederWelcomeEmail(
+  supabase: SupabaseClient,
+  options: { name: string; handle: string }
+): Promise<{ subject: string; html: string; text: string }> {
+  const { name, handle } = options;
+
+  const dashboardUrl = `${SITE_URL}/${handle}`;
+  const joinUrl = `${SITE_URL}/${handle}/join`;
+
+  const content = await getPublishedContent(supabase, "welcome_email", {
+    subject: DEFAULT_SUBJECT,
+    body: DEFAULT_BODY,
+  });
+
+  const subject = (content.subject ?? DEFAULT_SUBJECT).split("{{name}}").join(name);
+  const { text: bodyText, html: bodyHtml } = renderWelcomeEmailBody(content.body, {
+    name,
+    dashboardUrl,
+    joinUrl,
+  });
+
+  const text = `${bodyText}
 
 — Ren
 Canary Commons`;
@@ -57,46 +74,7 @@ Canary Commons`;
 
               ${getEmailHeader()}
 
-              <p style="margin:0 0 18px;">Hi ${name},</p>
-
-              <p style="margin:0 0 18px;">
-                I&rsquo;m so glad you&rsquo;re stepping into this. Canary Commons grows through people who care, and the work you&rsquo;re about to do &mdash; placing lights for businesses and organizations you know and find &mdash; is what makes the map real.
-              </p>
-
-              <p style="margin:0 0 10px;">
-                Two links you&rsquo;ll want to keep:
-              </p>
-
-              <p style="margin:0 0 8px;">
-                <strong>Your dashboard</strong> &mdash; this is your working space. Place new lights, track outreach, see the lights you&rsquo;ve placed.
-              </p>
-
-              <!-- Dashboard CTA -->
-              <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 20px;">
-                <tr>
-                  <td align="center" style="border-radius:999px; background-color:#FFD86B;">
-                    <a href="${dashboardUrl}" target="_blank" style="display:inline-block; padding:14px 28px; color:#1a2a0e; font-weight:700; font-size:16px; text-decoration:none; border-radius:999px;">
-                      Open your dashboard
-                    </a>
-                  </td>
-                </tr>
-              </table>
-
-              <p style="margin:0 0 8px;">
-                <strong>Your direct invitation link</strong> &mdash; share this with anyone who wants to support Canary Commons as a Founder. They&rsquo;ll arrive through you.
-              </p>
-
-              <p style="margin:0 0 24px;">
-                <a href="${joinUrl}" target="_blank" style="font-family:monospace; font-size:14px; color:#8a6d2a; text-decoration:none; border-bottom:1px solid rgba(138,109,42,0.3);">${joinUrl}</a>
-              </p>
-
-              <p style="margin:0 0 18px;">
-                When you visit your dashboard for the first time, you&rsquo;ll go through a short orientation &mdash; three things to know before placing your first light. Take your time with it. There&rsquo;s no hurry.
-              </p>
-
-              <p style="margin:0 0 28px;">
-                If anything is unclear or feels off, just write me back. This is small enough that we&rsquo;re all still in the room together.
-              </p>
+              ${bodyHtml}
 
               <div style="text-align:center;color:rgba(138,109,42,0.3);font-size:18px;letter-spacing:0.5em;margin:0 0 18px;">
                 &#10047; &nbsp; &#10047; &nbsp; &#10047;
