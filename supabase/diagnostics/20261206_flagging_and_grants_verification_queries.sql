@@ -29,6 +29,41 @@
 -- migration CREATE OR REPLACEs both functions (adding review-cycle
 -- dedup), and doing that safely requires seeing their real current
 -- source first, not just their security/ownership flags.
+--
+-- UPDATE 2026-12-07 (second pass): Query 0/1 returned real results,
+-- reconciled into the 20261208 migration and its rollback (two
+-- overloads of flag_listing found and dropped; flag_story confirmed
+-- already SECURITY DEFINER with search_path pinned; a UNIQUE
+-- constraint on story_flags found via its unique_violation catch).
+--
+-- UPDATE 2026-12-07 (third pass): Query 2 and Query 4 also returned
+-- real results (found in Downloads under query-2.csv/query-4.csv —
+-- lowercase, not the Query-2.csv capitalization first requested) and
+-- are now fully reconciled too:
+-- - Query 2 revealed every table in this database, including
+--   listing_flags/story_flags, grants anon/authenticated all SEVEN
+--   of SELECT/INSERT/UPDATE/DELETE/TRUNCATE/REFERENCES/TRIGGER — not
+--   just the four this audit could see through the REST API. Both
+--   20261208 and 20261205 (and their rollbacks) now revoke/restore
+--   the full seven, explicitly named, proven exact against the real
+--   catalog rather than a partial four-privilege guess.
+-- - Query 4 confirmed exactly what Query 0's real INSERT statements
+--   already implied: `day date NOT NULL` (no default), `reason text
+--   NOT NULL`, `details text` nullable, `created_at timestamptz
+--   DEFAULT now()` on both tables — independent proof the new
+--   function bodies (already written to populate `day`, never set
+--   `created_at`) are compatible, not a correction.
+-- - The file received as "query-3.csv" was byte-identical to
+--   query-2.csv (confirmed via checksum) — Query 2's result appears
+--   to have been saved twice, not Query 3's own RLS-policy output.
+--   Not blocking (Query 3 is optional/informational), but worth
+--   re-running on its own if you want to see it.
+--
+-- ONLY TWO ITEMS REMAIN OPEN IN THIS ENTIRE AUDIT: Query 5 (the real
+-- unique constraint name on listing_flags/story_flags, for a clean
+-- follow-up DROP CONSTRAINT) and Query 6 (exact EXECUTE ACL per
+-- function, for the rollback's last remaining imprecision). Neither
+-- blocks applying 20261208 as written.
 
 -- ── Query 0: the actual current function source (REQUIRED before
 -- applying 20261208) ──
@@ -114,3 +149,71 @@ SELECT
   with_check AS with_check_expression
 FROM pg_policies
 WHERE tablename IN ('listing_flags', 'story_flags');
+
+-- ── Query 4: listing_flags / story_flags real column list, types,
+-- nullability, and defaults ──
+--
+-- Added 2026-12-07, required before finalizing 20261208. The new
+-- flag_listing/flag_story bodies in that migration drop the p_day
+-- parameter and insert only (listing_id/story_id, ip_hash, reason,
+-- details, created_at) — safe only if every OTHER existing column on
+-- these two tables is nullable or has a default. If either table has
+-- a NOT NULL column with no default that this audit doesn't know
+-- about (e.g. a `day` column the old function populated), the new
+-- INSERT would fail and the function bodies need adjusting before
+-- this is applied.
+
+SELECT
+  table_name,
+  column_name,
+  data_type,
+  is_nullable,
+  column_default
+FROM information_schema.columns
+WHERE table_schema = 'public'
+  AND table_name IN ('listing_flags', 'story_flags')
+ORDER BY table_name, ordinal_position;
+
+-- ── Query 5 (NEW, 2026-12-07): the exact unique/check/FK constraints
+-- on listing_flags and story_flags ──
+--
+-- flag_story's real body (Query 0) catches `unique_violation` on its
+-- INSERT — proof a UNIQUE constraint exists on story_flags. The new
+-- function bodies in 20261208 handle this defensively (treat a
+-- caught unique_violation as a duplicate) so this is NOT required
+-- before applying that migration — but knowing the real name lets a
+-- small follow-up cleanly DROP the now-stale, day-scoped constraint
+-- instead of leaning on the defensive handler indefinitely.
+
+SELECT
+  tc.table_name,
+  tc.constraint_name,
+  tc.constraint_type,
+  string_agg(kcu.column_name, ', ' ORDER BY kcu.ordinal_position) AS columns
+FROM information_schema.table_constraints tc
+JOIN information_schema.key_column_usage kcu
+  ON kcu.constraint_name = tc.constraint_name
+ AND kcu.table_schema = tc.table_schema
+WHERE tc.table_schema = 'public'
+  AND tc.table_name IN ('listing_flags', 'story_flags')
+GROUP BY tc.table_name, tc.constraint_name, tc.constraint_type
+ORDER BY tc.table_name, tc.constraint_type;
+
+-- ── Query 6 (NEW, 2026-12-07): exact EXECUTE grants, per function
+-- signature, straight from each function's ACL ──
+--
+-- Not required to safely apply 20261208 (it only ever REVOKEs/GRANTs,
+-- both idempotent regardless of current state) — but this is the one
+-- piece the paired rollback script currently cannot prove exactly
+-- (it restores EXECUTE to anon/authenticated based on confirmed
+-- behavior, not a read ACL). Run this before relying on the rollback
+-- for anything beyond "flagging works again."
+
+SELECT
+  p.proname,
+  pg_get_function_identity_arguments(p.oid) AS signature,
+  pg_catalog.array_to_string(p.proacl, E'\n') AS acl
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = 'public'
+  AND p.proname IN ('flag_listing', 'flag_story', 'admin_resolve_listing_flags', 'admin_resolve_story_flags');

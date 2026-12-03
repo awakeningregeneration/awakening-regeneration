@@ -7,30 +7,32 @@
 -- forward migration to run in sequence):
 -- supabase/rollbacks/20261205_revoke_anon_authenticated_grants_audit_ROLLBACK.sql
 --
--- Scoped to exactly SELECT, INSERT, UPDATE, DELETE — not the ALL
--- keyword — on purpose. Each of these four privileges was tested
--- individually, per table, for every table listed below (a real
--- probe call per privilege per table, distinguishing a permission
--- denial from a validation error) — not assumed as a block. This
--- also makes the rollback script a provably exact mirror of THIS
--- SCRIPT: GRANT of the identical, explicitly named privilege list,
--- never the broader ALL, so reverting can never hand back more than
--- this migration itself took away.
+-- UPDATED 2026-12-07: originally scoped to exactly SELECT, INSERT,
+-- UPDATE, DELETE — not the ALL keyword — because this audit's only
+-- access was Supabase's REST API, which can't exercise
+-- TRUNCATE/REFERENCES/TRIGGER in either direction, so those three
+-- were left untouched as an explicit unknown. Ren then ran Query 2
+-- from supabase/diagnostics/20261206_flagging_and_grants_verification_queries.sql
+-- directly against the catalog and confirmed: every single table in
+-- this database grants anon AND authenticated the exact same seven
+-- privileges — SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES,
+-- TRIGGER — not just the four this audit could see through the REST
+-- API. This migration now revokes all seven, explicitly named (never
+-- the ALL keyword), on every table below — this is no longer a
+-- four-privilege guess with three unknowns left alone; it's the
+-- complete, catalog-confirmed privilege set, named explicitly so the
+-- rollback remains a provably exact mirror of this script.
 --
--- What this does NOT independently prove: whether anon/authenticated
--- ever held TRUNCATE/REFERENCES/TRIGGER on any of these tables, since
--- Supabase's REST API (the only access this audit has — neither
--- information_schema nor pg_catalog is exposed through it) has no
--- way to exercise those three privilege types at all, in either
--- direction. If any of them were ever granted, this migration
--- neither revokes nor grants them — they're simply untouched,
--- exactly as before, by design. Before running this (or trusting the
--- rollback's exactness against the TRUE current state rather than
--- just against what this migration itself does), run Query 2 in
--- supabase/diagnostics/20261206_flagging_and_grants_verification_queries.sql
--- — a direct, authoritative catalog read of every privilege
--- anon/authenticated actually hold today, confirming this list is
--- complete rather than resting on the REST-probe methodology alone.
+-- Why TRUNCATE mattered enough to go back and fix this rather than
+-- leave it as a documented gap: TRUNCATE is NOT subject to Row Level
+-- Security at all (RLS only gates SELECT/INSERT/UPDATE/DELETE) — it
+-- was the one privilege on this list that RLS was never backstopping
+-- in the first place. Not currently reachable through this app's
+-- actual attack surface (PostgREST's REST/RPC interface has no
+-- TRUNCATE operation, and no RPC function here issues one), but a
+-- real latent gap, not just defense-in-depth like the other three —
+-- worth closing properly rather than leaving it as the one privilege
+-- this audit couldn't see.
 --
 -- Finding: nearly every table in this database (34 of 38 — every
 -- table except the 4 already protected, see below) currently carries
@@ -116,47 +118,49 @@
 BEGIN;
 
 -- `listings` keeps anon SELECT + INSERT (both genuinely used by the
--- app); only UPDATE/DELETE are revoked — no code path anywhere
--- updates or deletes a listing using the anon key, every edit path
+-- app); UPDATE/DELETE plus the three privileges confirmed below
+-- (TRUNCATE/REFERENCES/TRIGGER) are revoked — no code path anywhere
+-- updates, deletes, truncates, or needs a trigger/FK-reference
+-- privilege on a listing using the anon key; every edit path
 -- (seeder, steward, admin) already goes through the service role.
-REVOKE UPDATE, DELETE ON listings FROM anon, authenticated;
+REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON listings FROM anon, authenticated;
 
 -- listing_flags and story_flags are NOT included — see the writeup
 -- above. Both now live in
 -- supabase/migrations/20261208_community_flagging_server_side_repair.sql,
 -- together with the function changes they depend on.
 
-REVOKE SELECT, INSERT, UPDATE, DELETE ON affiliate_partners FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON affiliate_resources FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON affiliate_stewards FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON bridge_inquiries FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON constellation_approaches FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON constellation_example_approaches FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON constellation_examples FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON constellation_links FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON constellation_submissions FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON constellation_topics FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON contributors FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON email_queue FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON email_queue_alerts FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON founders FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON listing_edits FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON listing_locations FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON resources FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON search_logs FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON seeder_listing_credits FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON seeder_login_tokens FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON seeder_referrals FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON seeders FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON steward_edit_sessions FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON stewards FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON stewardship_claims FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON stewardship_disputes FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON stories FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON affiliate_partners FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON affiliate_resources FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON affiliate_stewards FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON bridge_inquiries FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON constellation_approaches FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON constellation_example_approaches FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON constellation_examples FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON constellation_links FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON constellation_submissions FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON constellation_topics FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON contributors FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON email_queue FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON email_queue_alerts FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON founders FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON listing_edits FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON listing_locations FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON resources FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON search_logs FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON seeder_listing_credits FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON seeder_login_tokens FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON seeder_referrals FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON seeders FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON steward_edit_sessions FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON stewards FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON stewardship_claims FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON stewardship_disputes FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON stories FROM anon, authenticated;
 -- story_flags and listing_flags: see 20261208_community_flagging_server_side_repair.sql.
-REVOKE SELECT, INSERT, UPDATE, DELETE ON support_resources FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON synonym_candidates FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON synonym_groups FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON unmet_needs FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON support_resources FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON synonym_candidates FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON synonym_groups FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON unmet_needs FROM anon, authenticated;
 
 COMMIT;

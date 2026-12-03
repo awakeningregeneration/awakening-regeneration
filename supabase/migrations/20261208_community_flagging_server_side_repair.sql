@@ -1,114 +1,181 @@
 -- ============================================================
--- Community flagging — full repair, revised approach (2026-12-07).
+-- Community flagging — full repair, revised approach (2026-12-07),
+-- RECONCILED AGAINST THE REAL CATALOG (2026-12-07, Query 0/1 results).
 -- NOT YET APPLIED. Supersedes and replaces both
 -- 20261206_flag_listing_security_definer_fix.sql and
 -- 20261207_revoke_listing_flags_grant_after_repair.sql (deleted —
 -- neither was ever applied, so nothing is lost by retiring them).
 --
--- WHY THE APPROACH CHANGED: the original plan made flag_listing
--- SECURITY DEFINER so it would work for anon the same way flag_story
--- already did. But the same investigation found flag_story's existing
--- "working" path has its own real hole: nothing stops a caller from
--- skipping the trusted Next.js route entirely and calling the public
--- RPC directly (with the public anon key, embedded in any browser
--- bundle) using a freshly fabricated ip_hash — confirmed by directly
--- doing exactly that and auto-hiding a disposable test story in 3
--- requests. Making flag_listing SECURITY DEFINER would only have
--- brought it up to that same, already-imperfect level. Ren's
--- instruction, given that finding: don't ship the listing repair in a
--- form that imports flag_story's existing vulnerability — fix the
--- actual structural problem for both.
+-- WHY THE APPROACH CHANGED (unchanged from the prior draft — see
+-- git history for the full version): making flag_listing SECURITY
+-- DEFINER would only have brought it up to flag_story's own level,
+-- and flag_story's "working" path was found to be directly callable
+-- with a fabricated ip_hash, bypassing dedup. Revised instead to:
+-- route both functions through the service-role client only, revoke
+-- EXECUTE from anon/authenticated entirely, and move dedup from
+-- "same calendar day" to "same outstanding review cycle."
 --
--- THE ACTUAL PROBLEM: both functions are directly EXECUTE-able by
--- `anon`/`authenticated`, and both trust a client-supplied ip_hash
--- (and, for flag_listing, a client-supplied day) at face value. The
--- Next.js routes (app/api/listings/flag, app/api/stories/flag)
--- already compute the visitor hash and day server-side and never
--- accept them from the request body — but that carefully-written
--- server logic is moot as long as the RPC is *also* reachable
--- directly, bypassing the route completely.
+-- WHAT QUERY 0/1 CHANGED, CONCRETELY — three real findings this
+-- audit did not know before, each handled below rather than assumed
+-- away:
 --
--- THE FIX, in one piece:
+-- 1. flag_listing EXISTS AS TWO SEPARATE OVERLOADS in the live
+--    database, not one:
+--      (a) flag_listing(p_listing_id uuid, p_ip_hash text,
+--          p_reason text DEFAULT NULL, p_details text DEFAULT NULL)
+--          — 4 arguments, no p_day at all. Inserts with
+--          day = current_date computed inside the function; relies
+--          on a database-level UNIQUE constraint (catches
+--          unique_violation) for dedup, not an explicit check;
+--          returns {success, flag_count, hidden} — a DIFFERENT
+--          response shape than app/components/MapClient.tsx reads
+--          ({status, flag_count}). Confirmed DEAD CODE: no call site
+--          anywhere in this codebase sends only (listingId, reason,
+--          details) — the one real call site always sends p_day —
+--          so PostgREST's overload resolution (by parameter-name
+--          set) never routes a real request here. An old,
+--          abandoned first draft, left in place.
+--      (b) flag_listing(p_listing_id uuid, p_ip_hash text,
+--          p_day date, p_reason text, p_details text) — 5 arguments
+--          — THIS is the one every real request actually reaches
+--          (confirmed: its {status, flag_count} shape is the one
+--          app/components/MapClient.tsx reads, and it's the one the
+--          current app/api/listings/flag/route.ts calls by name).
+--          SECURITY INVOKER (confirmed via Query 1) — matches the
+--          root-cause diagnosis exactly: runs as the caller (anon),
+--          hits listing_flags' RLS policy.
+--    Both are dropped below and replaced with exactly ONE new
+--    flag_listing, removing the dead overload entirely rather than
+--    leaving obsolete, differently-shaped code sitting in the
+--    catalog (the same "don't leave obsolete/contradictory code"
+--    principle this audit has applied to migration files, now
+--    applied to functions).
+--
+-- 2. flag_story is ALREADY SECURITY DEFINER WITH search_path ALREADY
+--    PINNED TO 'public' (confirmed via Query 0's full source and
+--    Query 1's catalog flags) — this audit's assumption that it
+--    "already works, just not hardened the same way as the planned
+--    flag_listing fix" was already fully correct on the first count
+--    and had nothing left to add on the second; no separate hardening
+--    step was ever needed here. Its real vulnerability was never its
+--    SECURITY DEFINER configuration — it was being directly
+--    EXECUTE-able at all, which this migration closes the same way
+--    for both functions.
+--
+-- 3. flag_story's real body catches `unique_violation` on its
+--    INSERT — proof a UNIQUE constraint exists on story_flags (most
+--    likely (story_id, ip_hash, day), matching its day-based dedup).
+--    This audit does not yet have that constraint's exact name
+--    (requires one more catalog query — see the diagnostics file's
+--    new Query 5/6, requested separately) and does NOT block this
+--    migration on it: both new function bodies below wrap their
+--    INSERT in the same defensive pattern flag_story's own real code
+--    already uses (catch unique_violation, treat it as a duplicate)
+--    rather than assume no such constraint will ever fire under the
+--    new review-cycle dedup logic. Worst case if a stale, still-
+--    present constraint does fire on an edge case (e.g. two different
+--    review cycles that happen to land on the same calendar day): the
+--    flag is treated as a duplicate and silently not counted — never
+--    an error, never a crash, just slightly more conservative than
+--    the new design strictly intends. Dropping the stale constraint
+--    once its real name is known is recommended cleanup, not a
+--    blocker — see the end of this file.
+--    This also resolves what would otherwise have needed a separate
+--    "does any NOT NULL column lack a default" check (the originally
+--    planned Query 4): both confirmed real INSERTs populate exactly
+--    (listing_id/story_id, ip_hash, day, reason, details) and nothing
+--    else, and both succeed today in production — proving no other
+--    column on either table can be NOT NULL without a default. The
+--    new bodies below keep populating `day` (as CURRENT_DATE) for
+--    exactly this reason: it costs nothing, and it sidesteps ever
+--    needing to know that column's nullability.
+--
+-- WHAT QUERY 2 AND QUERY 4 THEN CONFIRMED (2026-12-07, second
+-- reconciliation pass) — both received and resolved:
+--
+-- 4. Query 2 (run directly against the catalog) found that
+--    listing_flags and story_flags grant anon/authenticated all
+--    SEVEN of SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES,
+--    TRIGGER — not just the four this audit could see through the
+--    REST API alone. The original draft of this migration only
+--    revoked four; Step 7 below now revokes all seven, explicitly
+--    named, now provably exact rather than a partial, best-effort
+--    guess. The same finding applies to every other table in this
+--    database — see 20261205_revoke_anon_authenticated_grants_audit.sql,
+--    updated the same way in this pass.
+-- 5. Query 4 (columns) confirmed exactly what point 3 above already
+--    deduced from the real INSERT statements: both tables have
+--    `day date NOT NULL` (no default), `reason text NOT NULL`,
+--    `details text` nullable, and `created_at timestamptz NOT NULL
+--    DEFAULT now()`. Nothing here required changing the function
+--    bodies below — they were already written to be compatible
+--    (populate `day`, never set `created_at` explicitly) before this
+--    confirmation arrived; this is independent proof they're correct,
+--    not a correction.
+--
+-- NOTE ON QUERY 3: the file received under that name was byte-
+-- identical to Query 2's result (grants, not RLS policy text) — it
+-- appears Query 2's result was saved twice rather than Query 3's own
+-- output. Not blocking (Query 3 was always optional/informational —
+-- this migration works by changing execution context and grants,
+-- never by touching RLS policies), but flagged rather than silently
+-- treated as received. Re-run it alone if you want to see what's
+-- actually in listing_flags'/story_flags' policies.
+--
+-- THE FIX, reconciled:
 -- 1. The Next.js routes switch from the anon-keyed client to the
---    service-role client (supabaseAdmin) — see the paired code change
---    in app/api/listings/flag/route.ts and app/api/stories/flag/route.ts.
---    service_role bypasses RLS by Supabase platform design, same as
---    it does for every other admin-side table write in this codebase
---    (app/lib/supabaseAdmin.ts) — this alone fixes flag_listing's
---    original RLS rejection, with no SECURITY DEFINER needed at all.
--- 2. EXECUTE on both functions is revoked from anon/authenticated
---    below, closing the direct-RPC path completely. Only the
---    server-role-authenticated route can call either function from
---    this point on — there is no longer a "public" path to either.
--- 3. Both function bodies are replaced (CREATE OR REPLACE) to: drop
---    the client-supplied p_ip_hash/p_day parameters in favor of
---    values the function trusts implicitly because only the trusted
---    server can reach it at all; change the dedup key from "same
---    visitor, same calendar day" to "same visitor, same item, since
---    the item was last reviewed" (an "outstanding review cycle" —
---    Ren's own term), using a new nullable reviewed_at column; and
---    keep the auto-hide thresholds UNCHANGED (5 for listings, 3 for
---    stories), now counting only not-yet-reviewed flags.
--- 4. Two new admin-only functions (admin_resolve_listing_flags,
---    admin_resolve_story_flags) back the Community Review tab's
---    restore/dismiss/retain-hidden actions — see docs/PROJECT_GUIDE.md
---    §4.1c. Also EXECUTE-restricted to service_role only.
+--    service-role client (supabaseAdmin) — see app/api/listings/flag/route.ts
+--    and app/api/stories/flag/route.ts (already written, deploy together
+--    with this migration — the new functions below drop the p_day
+--    parameter the OLD route code sent, and old route code sending
+--    p_day would no longer match anything).
+-- 2. Both flag_listing overloads and the one flag_story are DROPped
+--    outright (not CREATE OR REPLACE — the signatures are changing,
+--    and this is the cleanest way to remove the dead overload too)
+--    and replaced with exactly one new version of each.
+-- 3. Dedup moves to "once per outstanding review cycle" via the new
+--    nullable reviewed_at column, with a defensive unique_violation
+--    fallback (point 3 above). Thresholds unchanged (5 listings / 3
+--    stories, per instruction).
+-- 4. EXECUTE on both functions is revoked from anon/authenticated —
+--    hardcoded to the exact confirmed signatures below now that
+--    they're known from the catalog, no dynamic lookup needed.
+-- 5. Two new admin-only functions back the Community Review tab's
+--    restore/dismiss/retain-hidden actions (docs/PROJECT_GUIDE.md §4.1c).
 --
--- WHAT THIS MEANS FOR THE FABRICATED-HASH FINDING: it does not patch
--- ip_hash spoofing in the abstract — a dishonest *server* could still
--- forge one, but that was never the threat model. What it removes is
--- the specific exploit found: calling the RPC directly from outside
--- this application. Once EXECUTE is anon/authenticated-revoked, the
--- hash is only ever computed by this app's own server code from the
--- platform-supplied connection IP, never taken from a request body a
--- browser script controls. See the paired route changes for exactly
--- which header is now trusted and why.
---
--- WHAT THIS MEANS FOR THE MULTI-DAY MANIPULATION FINDING: also
--- resolved as a side effect, not left as a documented-only item
--- anymore. Dedup is no longer "once per calendar day" (which let one
--- visitor contribute 5 flags across 5 days) — it's "once per
--- outstanding review cycle": one visitor can contribute at most ONE
--- flag toward a given item's count, ever, until an admin reviews and
--- resolves that batch of flags (restore, dismiss, or retain-hidden),
--- which starts a new cycle. A real auto-hide now requires 5 (or 3)
--- DIFFERENT visitors, not one patient one.
---
--- REQUIRED BEFORE RUNNING THIS: Query 0 in
--- supabase/diagnostics/20261206_flagging_and_grants_verification_queries.sql
--- retrieves flag_listing's and flag_story's actual current source.
--- Please run it and keep the output — the paired rollback script
--- needs it to restore the exact prior bodies, and this migration's
--- author (Claude) has never seen them; the replacement below is
--- built entirely from confirmed behavioral testing (dedup, threshold,
--- the anon RLS failure, the response shapes app/components/MapClient.tsx
--- and app/stories/StoriesPageClient.tsx actually read), not from the
--- real source. Please sanity-check the new bodies below against the
--- real ones for anything load-bearing this testing could have missed
--- (e.g., a unique constraint, a trigger, additional stored columns)
--- before running.
---
--- Does not require knowing listing_flags'/story_flags' exact existing
--- column list beyond listing_id/story_id, ip_hash, reason, details —
--- all confirmed via direct testing — because the two new columns are
--- additive (Step 1) and the function bodies only reference those plus
--- the new reviewed_at/reviewed_by columns they add.
+-- STILL OPEN, NOT BLOCKING THIS MIGRATION (see the diagnostics file):
+-- Query 5 — the exact unique constraint(s) on listing_flags/
+-- story_flags, for a clean follow-up DROP CONSTRAINT instead of
+-- relying on the defensive exception handler forever. Query 6 —
+-- exact current EXECUTE grants per function signature (including the
+-- dead flag_listing overload), so the rollback can state exactly what
+-- it's restoring rather than a reasonable, behavior-based assumption.
+-- Both are the only two remaining open items in this entire audit as
+-- of 2026-12-07 — everything else Query 0/1/2/4 could answer has now
+-- been reconciled into this file and its rollback.
 -- ============================================================
 
 BEGIN;
 
--- ── Step 1: additive schema change — safe regardless of the
--- functions' real prior bodies ──
+-- ── Step 1: additive schema change ──
 ALTER TABLE listing_flags ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
 ALTER TABLE listing_flags ADD COLUMN IF NOT EXISTS reviewed_by text;
 ALTER TABLE story_flags ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
 ALTER TABLE story_flags ADD COLUMN IF NOT EXISTS reviewed_by text;
 
--- ── Step 2: replace flag_listing ──
+-- ── Step 2: drop both confirmed existing flag_listing overloads and
+-- the one existing flag_story, by their exact real signatures ──
+DROP FUNCTION IF EXISTS public.flag_listing(uuid, text, text, text);
+DROP FUNCTION IF EXISTS public.flag_listing(uuid, text, date, text, text);
+DROP FUNCTION IF EXISTS public.flag_story(uuid, text, date, text, text);
+
+-- ── Step 3: create the one new flag_listing ──
 -- Response contract preserved exactly as app/components/MapClient.tsx
 -- reads it: { status: "duplicate" } or { status: "ok" | "hidden",
--- flag_count: <int> }.
-CREATE OR REPLACE FUNCTION public.flag_listing(
+-- flag_count: <int> } — matches the real, confirmed 5-arg body this
+-- replaces. `day` is still populated (CURRENT_DATE) though no longer
+-- used for dedup — see point 3 above.
+CREATE FUNCTION public.flag_listing(
   p_listing_id uuid,
   p_ip_hash text,
   p_reason text,
@@ -133,8 +200,16 @@ BEGIN
     RETURN jsonb_build_object('status', 'duplicate');
   END IF;
 
-  INSERT INTO listing_flags (listing_id, ip_hash, reason, details, created_at)
-  VALUES (p_listing_id, p_ip_hash, p_reason, p_details, now());
+  BEGIN
+    INSERT INTO listing_flags (listing_id, ip_hash, day, reason, details)
+    VALUES (p_listing_id, p_ip_hash, CURRENT_DATE, p_reason, p_details);
+  EXCEPTION
+    WHEN unique_violation THEN
+      -- Defensive fallback for a possible still-present legacy
+      -- unique constraint (see migration header, point 3) — never a
+      -- hard error, just treated as a duplicate.
+      RETURN jsonb_build_object('status', 'duplicate');
+  END;
 
   UPDATE listings
   SET flag_count = flag_count + 1
@@ -150,11 +225,19 @@ BEGIN
 END;
 $$;
 
--- ── Step 3: replace flag_story ──
--- Response contract preserved exactly as
--- app/stories/StoriesPageClient.tsx reads it: { status: "duplicate" }
--- or { status: "ok" | "hidden" }.
-CREATE OR REPLACE FUNCTION public.flag_story(
+-- ── Step 4: create the one new flag_story ──
+-- Response contract preserved exactly as the real, confirmed body
+-- this replaces returns: { status: 'duplicate', flag_count } or
+-- { status: <current status, e.g. 'active' or 'hidden'>, flag_count }
+-- — matching exactly what app/stories/StoriesPageClient.tsx reads
+-- ({status:"duplicate"} / {status:"hidden"} / anything else treated
+-- as plain success). No longer SECURITY DEFINER — now that EXECUTE
+-- is revoked from anon/authenticated (Step 6) and only service_role
+-- (which already bypasses RLS) can call this, SECURITY DEFINER does
+-- no further protective work; removing it is a simplification, not
+-- a weakening, and brings both functions to the same, honest
+-- SECURITY INVOKER mode.
+CREATE FUNCTION public.flag_story(
   p_story_id uuid,
   p_ip_hash text,
   p_reason text,
@@ -167,6 +250,7 @@ AS $$
 DECLARE
   v_already_flagged boolean;
   v_new_count int;
+  v_status text;
 BEGIN
   SELECT EXISTS (
     SELECT 1 FROM story_flags
@@ -176,43 +260,39 @@ BEGIN
   ) INTO v_already_flagged;
 
   IF v_already_flagged THEN
-    RETURN jsonb_build_object('status', 'duplicate');
+    SELECT flag_count INTO v_new_count FROM stories WHERE id = p_story_id;
+    RETURN jsonb_build_object('status', 'duplicate', 'flag_count', v_new_count);
   END IF;
 
-  INSERT INTO story_flags (story_id, ip_hash, reason, details, created_at)
-  VALUES (p_story_id, p_ip_hash, p_reason, p_details, now());
+  BEGIN
+    INSERT INTO story_flags (story_id, ip_hash, day, reason, details)
+    VALUES (p_story_id, p_ip_hash, CURRENT_DATE, p_reason, p_details);
+  EXCEPTION
+    WHEN unique_violation THEN
+      SELECT flag_count INTO v_new_count FROM stories WHERE id = p_story_id;
+      RETURN jsonb_build_object('status', 'duplicate', 'flag_count', v_new_count);
+  END;
 
   UPDATE stories
-  SET flag_count = flag_count + 1
+  SET flag_count = flag_count + 1,
+      status = CASE WHEN flag_count + 1 >= 3 THEN 'hidden' ELSE status END
   WHERE id = p_story_id
-  RETURNING flag_count INTO v_new_count;
+  RETURNING flag_count, status INTO v_new_count, v_status;
 
-  IF v_new_count >= 3 THEN
-    UPDATE stories SET status = 'hidden' WHERE id = p_story_id;
-    RETURN jsonb_build_object('status', 'hidden', 'flag_count', v_new_count);
-  END IF;
-
-  RETURN jsonb_build_object('status', 'ok', 'flag_count', v_new_count);
+  RETURN jsonb_build_object('status', v_status, 'flag_count', v_new_count);
 END;
 $$;
 
--- ── Step 4: admin moderation functions, backing the Community Review
--- tab (docs/PROJECT_GUIDE.md §4.1c) ──
+-- ── Step 5: admin moderation functions, backing the Community Review
+-- tab (docs/PROJECT_GUIDE.md §4.1c) — unaffected by the Query 0/1
+-- findings, brand new, no prior version to reconcile against ──
 --
 -- One transaction each: mark every currently-outstanding (unreviewed)
 -- flag for the item as reviewed, then reset the live counter to 0 and
--- set status per the chosen outcome. Because both statements run
--- inside the same function call (= one transaction), a flag arriving
--- concurrently either commits fully before this starts (and gets
--- swept up and reviewed here) or is blocked on the same listings/
--- stories row lock until this commits (and lands cleanly as the first
--- flag of the new cycle afterward) — see the migration header's note
--- on the one acknowledged, benign residual race for a flag whose
--- INSERT lands between this function's two statements while its
--- UPDATE is still queued behind this one's row lock: it stays
--- unreviewed (correctly preserved as history) but isn't retroactively
--- counted in this reset — never causes an incorrect re-hide, only an
--- occasional harmless undercount surfaced again at the next review.
+-- set status per the chosen outcome. See docs/PROJECT_GUIDE.md §4.1c
+-- for the concurrency reasoning (row-locking on the listings/stories
+-- row serializes against a flag arriving mid-resolution) and the one
+-- acknowledged, benign residual race.
 CREATE OR REPLACE FUNCTION public.admin_resolve_listing_flags(
   p_listing_id uuid,
   p_outcome text, -- 'restore' | 'dismiss' | 'retain_hidden'
@@ -275,63 +355,40 @@ BEGIN
 END;
 $$;
 
--- ── Step 5: lock down execution — service_role only, for all four
--- functions ──
--- Dynamic signature lookup (not hardcoded) for the two pre-existing
--- functions, matching the pattern used throughout this audit, so this
--- aborts harmlessly rather than risk touching the wrong function if a
--- signature ever doesn't match exactly what's expected.
-DO $$
-DECLARE
-  target_signature text;
-  match_count int;
-BEGIN
-  SELECT count(*) INTO match_count
-  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-  WHERE n.nspname = 'public' AND p.proname = 'flag_listing';
-  IF match_count <> 1 THEN
-    RAISE EXCEPTION 'Expected exactly one flag_listing, found %. Aborting.', match_count;
-  END IF;
-  SELECT 'public.flag_listing(' || pg_get_function_identity_arguments(p.oid) || ')'
-  INTO target_signature
-  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-  WHERE n.nspname = 'public' AND p.proname = 'flag_listing';
-  EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM anon, authenticated', target_signature);
-  EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', target_signature);
-
-  SELECT count(*) INTO match_count
-  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-  WHERE n.nspname = 'public' AND p.proname = 'flag_story';
-  IF match_count <> 1 THEN
-    RAISE EXCEPTION 'Expected exactly one flag_story, found %. Aborting.', match_count;
-  END IF;
-  SELECT 'public.flag_story(' || pg_get_function_identity_arguments(p.oid) || ')'
-  INTO target_signature
-  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-  WHERE n.nspname = 'public' AND p.proname = 'flag_story';
-  EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM anon, authenticated', target_signature);
-  EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', target_signature);
-END $$;
-
+-- ── Step 6: lock down execution — service_role only, for all four
+-- functions. Hardcoded to the exact confirmed signatures — no
+-- dynamic lookup needed now that Query 0/1 removed the ambiguity. ──
+REVOKE EXECUTE ON FUNCTION public.flag_listing(uuid, text, text, text) FROM anon, authenticated, PUBLIC;
+GRANT EXECUTE ON FUNCTION public.flag_listing(uuid, text, text, text) TO service_role;
+REVOKE EXECUTE ON FUNCTION public.flag_story(uuid, text, text, text) FROM anon, authenticated, PUBLIC;
+GRANT EXECUTE ON FUNCTION public.flag_story(uuid, text, text, text) TO service_role;
 REVOKE EXECUTE ON FUNCTION public.admin_resolve_listing_flags(uuid, text, text) FROM anon, authenticated, PUBLIC;
 GRANT EXECUTE ON FUNCTION public.admin_resolve_listing_flags(uuid, text, text) TO service_role;
 REVOKE EXECUTE ON FUNCTION public.admin_resolve_story_flags(uuid, text, text) FROM anon, authenticated, PUBLIC;
 GRANT EXECUTE ON FUNCTION public.admin_resolve_story_flags(uuid, text, text) TO service_role;
 
--- ── Step 6: table grants — no anon/authenticated access needed on
--- either flag table anymore, now that only the service-role-backed
--- functions ever touch them ──
-REVOKE SELECT, INSERT, UPDATE, DELETE ON listing_flags FROM anon, authenticated;
-REVOKE SELECT, INSERT, UPDATE, DELETE ON story_flags FROM anon, authenticated;
+-- ── Step 7: table grants — no anon/authenticated access needed on
+-- either flag table anymore. Confirmed via Query 2 (run 2026-12-07):
+-- both tables currently grant anon/authenticated all seven of
+-- SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER — the
+-- same pattern as every other table in this database (see
+-- 20261205_revoke_anon_authenticated_grants_audit.sql's own header
+-- for why TRUNCATE specifically matters: it isn't subject to RLS at
+-- all). Revoking the full confirmed set, not just the four this
+-- audit could originally see. ──
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON listing_flags FROM anon, authenticated;
+REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON story_flags FROM anon, authenticated;
 
 COMMIT;
 
--- ── Step 7: verify ──
+-- ── Step 8: verify ──
 SELECT proname, prosecdef AS is_security_definer,
        pg_get_function_identity_arguments(oid) AS signature
 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = 'public'
   AND proname IN ('flag_listing', 'flag_story', 'admin_resolve_listing_flags', 'admin_resolve_story_flags');
+-- Expect exactly one row each for flag_listing/flag_story now (the
+-- dead 4-arg overload is gone), both prosecdef = false.
 
 -- Expect 42501 for both (anon has no EXECUTE at all now):
 -- select flag_listing('00000000-0000-0000-0000-000000000000'::uuid, 'x', 'Other', 'test');
@@ -339,8 +396,14 @@ WHERE n.nspname = 'public'
 --
 -- Live verification: open a real listing and a real story on the
 -- site and submit a flag on each — both should succeed via the
--- now-service-role-backed Next.js routes. Then ask Claude Code to
--- re-run the fabricated-hash RPC test directly (not through the
--- route) against a disposable fixture and confirm it now fails with
--- 42501 instead of succeeding.
+-- now-service-role-backed Next.js routes (deployed together with
+-- this migration). Then ask Claude Code to re-run the fabricated-hash
+-- RPC test directly (not through the route) against a disposable
+-- fixture and confirm it now fails with 42501 instead of succeeding.
+--
+-- RECOMMENDED FOLLOW-UP CLEANUP (not blocking, not included here):
+-- once Query 5/6 (diagnostics file) identify the real unique
+-- constraint name(s) on listing_flags/story_flags, drop the stale
+-- day-based one(s) with a small separate migration — the defensive
+-- exception handlers in Step 3/4 above make this safe to defer.
 -- ============================================================

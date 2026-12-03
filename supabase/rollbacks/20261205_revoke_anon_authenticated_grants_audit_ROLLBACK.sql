@@ -7,23 +7,16 @@
 -- problem and you want to return to the exact prior permission state
 -- while investigating.
 --
--- Restores EXACTLY the grants the forward migration removes, and
--- nothing more. Each GRANT below names the identical, explicit
--- privilege list (SELECT, INSERT, UPDATE, DELETE) as the matching
--- REVOKE in the forward migration — never the broader ALL keyword.
--- This matters because this audit has no way to see the complete
--- original privilege set for these roles (information_schema and
--- pg_catalog are not exposed through Supabase's REST API, which is
--- the only access this audit has) — so a blanket "GRANT ALL" here
--- could potentially hand back more than the forward migration ever
--- took away (e.g. TRUNCATE/REFERENCES/TRIGGER, if either role somehow
--- held one of those, which this audit could not rule out). Naming the
--- same explicit four privileges in both directions makes this script
--- a provably exact mirror of the forward migration specifically —
--- not independent proof of the true original state, which Query 2 in
--- supabase/diagnostics/20261206_flagging_and_grants_verification_queries.sql
--- establishes directly from the catalog, before relying on either
--- script.
+-- UPDATED 2026-12-07: Query 2 (run by Ren directly against the
+-- catalog — see supabase/diagnostics/20261206_flagging_and_grants_verification_queries.sql)
+-- confirmed the true, complete privilege set this whole time was
+-- SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER —
+-- identical across every table in this database. This rollback now
+-- names all seven explicitly (never the ALL keyword) in every GRANT
+-- below, restoring EXACTLY what the forward migration removes and
+-- nothing more — now independently proven against the real catalog,
+-- not just an internally-consistent mirror of the forward script's
+-- own four-privilege guess.
 --
 -- Does not touch RLS policies or any other setting — the forward
 -- migration didn't change any of those either, so none need
@@ -45,39 +38,39 @@
 
 BEGIN;
 
-GRANT UPDATE, DELETE ON listings TO anon, authenticated;
+GRANT UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON listings TO anon, authenticated;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON affiliate_partners TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON affiliate_resources TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON affiliate_stewards TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON bridge_inquiries TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON constellation_approaches TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON constellation_example_approaches TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON constellation_examples TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON constellation_links TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON constellation_submissions TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON constellation_topics TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON contributors TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON email_queue TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON email_queue_alerts TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON founders TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON listing_edits TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON listing_locations TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON resources TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON search_logs TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON seeder_listing_credits TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON seeder_login_tokens TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON seeder_referrals TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON seeders TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON steward_edit_sessions TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON stewards TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON stewardship_claims TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON stewardship_disputes TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON stories TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON affiliate_partners TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON affiliate_resources TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON affiliate_stewards TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON bridge_inquiries TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON constellation_approaches TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON constellation_example_approaches TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON constellation_examples TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON constellation_links TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON constellation_submissions TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON constellation_topics TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON contributors TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON email_queue TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON email_queue_alerts TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON founders TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON listing_edits TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON listing_locations TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON resources TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON search_logs TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON seeder_listing_credits TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON seeder_login_tokens TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON seeder_referrals TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON seeders TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON steward_edit_sessions TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON stewards TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON stewardship_claims TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON stewardship_disputes TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON stories TO anon, authenticated;
 -- story_flags and listing_flags: see the 20261208 rollback.
-GRANT SELECT, INSERT, UPDATE, DELETE ON support_resources TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON synonym_candidates TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON synonym_groups TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON unmet_needs TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON support_resources TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON synonym_candidates TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON synonym_groups TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON unmet_needs TO anon, authenticated;
 
 COMMIT;
