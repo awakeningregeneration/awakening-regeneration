@@ -13,6 +13,17 @@ import crypto from "crypto";
  */
 
 export function getClientIp(req: Request): string {
+  // x-nf-client-connection-ip is set by Netlify's own edge per
+  // connection and cannot be set or overridden by the client — this
+  // is the one header on this stack a server can actually trust for
+  // visitor identification. x-forwarded-for is attacker-controlled
+  // (a request can simply send its own value) unless a proxy is
+  // known to strip and reset it, which isn't guaranteed here; kept
+  // only as a fallback for local dev, where `netlify dev` doesn't set
+  // the Netlify header at all.
+  const nfIp = req.headers.get("x-nf-client-connection-ip");
+  if (nfIp) return nfIp.trim();
+
   const forwarded = req.headers.get("x-forwarded-for");
   if (forwarded) return forwarded.split(",")[0].trim();
   const realIp = req.headers.get("x-real-ip");

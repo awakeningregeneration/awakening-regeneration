@@ -19,18 +19,22 @@
 -- took away (e.g. TRUNCATE/REFERENCES/TRIGGER, if either role somehow
 -- held one of those, which this audit could not rule out). Naming the
 -- same explicit four privileges in both directions makes this script
--- a provably exact mirror instead of a guess.
+-- a provably exact mirror of the forward migration specifically —
+-- not independent proof of the true original state, which Query 2 in
+-- supabase/diagnostics/20261206_flagging_and_grants_verification_queries.sql
+-- establishes directly from the catalog, before relying on either
+-- script.
 --
 -- Does not touch RLS policies or any other setting — the forward
 -- migration didn't change any of those either, so none need
 -- restoring here.
 --
 -- Does NOT include listing_flags or story_flags — the forward
--- migration never touches either table (listing_flags stays excluded
--- until anonymous flagging is repaired and verified; story_flags
--- stays excluded pending the prosecdef check described in the
--- forward migration's own comments), so there is nothing to roll
--- back for them.
+-- migration excludes both as of 2026-12-07 (see its comments); their
+-- grants, EXECUTE revocation, and function bodies are now one
+-- consolidated change in
+-- supabase/migrations/20261208_community_flagging_server_side_repair.sql,
+-- with its own paired rollback.
 --
 -- Not expected to be needed: RLS was already doing all the real
 -- protective work before the forward migration, and continues to
@@ -70,6 +74,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON stewards TO anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON stewardship_claims TO anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON stewardship_disputes TO anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON stories TO anon, authenticated;
+-- story_flags and listing_flags: see the 20261208 rollback.
 GRANT SELECT, INSERT, UPDATE, DELETE ON support_resources TO anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON synonym_candidates TO anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON synonym_groups TO anon, authenticated;

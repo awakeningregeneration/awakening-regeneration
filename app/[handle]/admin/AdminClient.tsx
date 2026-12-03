@@ -6,6 +6,7 @@ import Link from "next/link";
 import ConstellationAdmin from "./ConstellationAdmin";
 import AffiliatesAdmin from "./AffiliatesAdmin";
 import CompensationAdmin from "./CompensationAdmin";
+import CommunityReviewAdmin from "./CommunityReviewAdmin";
 
 type Seeder = {
   id: string;
@@ -59,7 +60,7 @@ export default function AdminClient({
   const router = useRouter();
 
   // ── Tab state ──
-  const [activeTab, setActiveTab] = useState<"seeders" | "constellation" | "affiliates" | "compensation">("constellation");
+  const [activeTab, setActiveTab] = useState<"seeders" | "constellation" | "affiliates" | "compensation" | "community-review">("constellation");
 
   // ── Form state ──
   const [name, setName] = useState("");
@@ -310,7 +311,7 @@ export default function AdminClient({
             >
               Preview welcome &amp; orientation
             </Link>
-            {(["seeders", "constellation", "affiliates", "compensation"] as const).map((tab) => {
+            {(["seeders", "constellation", "affiliates", "compensation", "community-review"] as const).map((tab) => {
               const active = activeTab === tab;
               const label =
                 tab === "seeders"
@@ -319,7 +320,9 @@ export default function AdminClient({
                     ? "Constellation"
                     : tab === "affiliates"
                       ? "Affiliates"
-                      : "Compensation";
+                      : tab === "compensation"
+                        ? "Compensation"
+                        : "Community Review";
               return (
                 <button
                   key={tab}
@@ -365,6 +368,7 @@ export default function AdminClient({
           {activeTab === "constellation" && <ConstellationAdmin handle={handle} />}
           {activeTab === "affiliates" && <AffiliatesAdmin />}
           {activeTab === "compensation" && <CompensationAdmin />}
+          {activeTab === "community-review" && <CommunityReviewAdmin />}
 
           {activeTab === "seeders" && (<>
 

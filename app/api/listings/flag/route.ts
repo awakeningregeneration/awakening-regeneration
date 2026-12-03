@@ -1,60 +1,58 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
-import crypto from "crypto";
+import { supabaseAdmin } from "@/app/lib/supabaseAdmin";
+import { getClientIp, hashIp, createRateLimiter } from "@/app/lib/rateLimit";
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+// Must stay in sync with FLAG_REASON_OPTIONS in app/components/MapClient.tsx.
+const VALID_REASONS = [
+  "Incorrect information",
+  "Closed or no longer active",
+  "Promotional / spam",
+  "Misleading category or description",
+  "Harmful or inappropriate",
+  "Other",
+];
 
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
+const MAX_DETAILS_LENGTH = 500;
 
-function getClientIp(req: NextRequest) {
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) {
-    return forwarded.split(",")[0].trim();
-  }
-
-  const realIp = req.headers.get("x-real-ip");
-  if (realIp) {
-    return realIp.trim();
-  }
-
-  return "unknown";
-}
-
-function hashIp(ip: string) {
-  return crypto.createHash("sha256").update(ip).digest("hex");
-}
+// 10 flag submissions per hour per visitor — a human-scale deterrent
+// against scripted abuse, not a hard guarantee (in-memory, resets on
+// redeploy). Matches the pattern in app/lib/rateLimit.ts.
+const isRateLimited = createRateLimiter(60 * 60 * 1000, 10);
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
 
     const listingId = body.listingId;
-    const reason = body.reason;
-    const details = body.details || "";
+    const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+    const details =
+      typeof body.details === "string" ? body.details.trim().slice(0, MAX_DETAILS_LENGTH) : "";
 
     if (!listingId) {
-      return NextResponse.json(
-        { error: "Missing listingId." },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "Missing listingId." }, { status: 400 });
     }
 
-    if (!reason) {
-      return NextResponse.json(
-        { error: "Missing reason." },
-        { status: 400 }
-      );
+    if (!VALID_REASONS.includes(reason)) {
+      return NextResponse.json({ error: "Invalid reason." }, { status: 400 });
     }
 
+    // Visitor identification: the real connection IP, as seen by this
+    // server — never a client-supplied value. Only ever used, hashed,
+    // for same-visitor deduplication; never stored or logged in the
+    // clear.
     const ip = getClientIp(req);
     const ipHash = hashIp(ip);
-    const day = new Date().toISOString().slice(0, 10);
 
-    const { data, error } = await supabase.rpc("flag_listing", {
+    if (isRateLimited(ipHash)) {
+      return NextResponse.json(
+        { error: "Too many flags submitted. Please try again later." },
+        { status: 429 }
+      );
+    }
+
+    const { data, error } = await supabaseAdmin.rpc("flag_listing", {
       p_listing_id: listingId,
       p_ip_hash: ipHash,
-      p_day: day,
       p_reason: reason,
       p_details: details,
     });

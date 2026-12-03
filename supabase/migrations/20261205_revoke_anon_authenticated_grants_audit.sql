@@ -8,15 +8,29 @@
 -- supabase/rollbacks/20261205_revoke_anon_authenticated_grants_audit_ROLLBACK.sql
 --
 -- Scoped to exactly SELECT, INSERT, UPDATE, DELETE — not the ALL
--- keyword — on purpose. Supabase's REST API (the only way this audit
--- can observe grants at all; information_schema and pg_catalog are
--- not exposed to it) only ever exercises those four privilege types;
--- TRUNCATE/REFERENCES/TRIGGER are invisible to this audit either way
--- and are deliberately left untouched by this migration rather than
--- assumed absent. This also makes the rollback script a provably
--- exact mirror of this one — GRANT of the identical, explicitly
--- named privilege list, never the broader ALL, so reverting can
--- never hand back more than this migration took away.
+-- keyword — on purpose. Each of these four privileges was tested
+-- individually, per table, for every table listed below (a real
+-- probe call per privilege per table, distinguishing a permission
+-- denial from a validation error) — not assumed as a block. This
+-- also makes the rollback script a provably exact mirror of THIS
+-- SCRIPT: GRANT of the identical, explicitly named privilege list,
+-- never the broader ALL, so reverting can never hand back more than
+-- this migration itself took away.
+--
+-- What this does NOT independently prove: whether anon/authenticated
+-- ever held TRUNCATE/REFERENCES/TRIGGER on any of these tables, since
+-- Supabase's REST API (the only access this audit has — neither
+-- information_schema nor pg_catalog is exposed through it) has no
+-- way to exercise those three privilege types at all, in either
+-- direction. If any of them were ever granted, this migration
+-- neither revokes nor grants them — they're simply untouched,
+-- exactly as before, by design. Before running this (or trusting the
+-- rollback's exactness against the TRUE current state rather than
+-- just against what this migration itself does), run Query 2 in
+-- supabase/diagnostics/20261206_flagging_and_grants_verification_queries.sql
+-- — a direct, authoritative catalog read of every privilege
+-- anon/authenticated actually hold today, confirming this list is
+-- complete rather than resting on the REST-probe methodology alone.
 --
 -- Finding: nearly every table in this database (34 of 38 — every
 -- table except the 4 already protected, see below) currently carries
@@ -74,41 +88,23 @@
 -- revoking anon/authenticated's broad grants on every table below
 -- has zero effect on any feature that currently works.
 --
--- listing_flags and story_flags — BOTH deliberately excluded.
--- - flag_listing, called by anon with a REAL, active, existing
---   listing id (not a fake one), fails with: "42501: new row
---   violates row-level security policy for table listing_flags".
---   This is a genuine RLS rejection, reproduced against a real row —
---   meaning anonymous listing-flagging appears to be broken in
---   production right now, independent of anything in this migration.
---   An earlier draft of this migration reasoned that, because anon
---   cannot successfully write here today regardless of the grant,
---   revoking the grant would be a safe no-op — and included it.
---   **Corrected 2026-12-05, same day: deliberately excluded instead.**
---   Community flagging is a real moderation tool (see
---   docs/PROJECT_GUIDE.md §2.6) and the right sequencing is to repair
---   and verify it first, then decide its grants once its real
---   permission needs are known — not to lock in a permission change
---   around a feature that's currently broken and unrepaired. This is
---   now tracked as a high-priority outstanding item in
---   docs/PROJECT_GUIDE.md §4.1.
--- - flag_story, called by anon (no real story exists in production
---   to test against — the table is empty), fails instead with:
---   "23503: insert or update on table story_flags violates foreign
---   key constraint" — a referential-integrity error, which only
---   fires *after* RLS and the grant check both pass. This means
---   anon's write path into story_flags is NOT currently blocked the
---   way listing_flags's is, so this audit cannot rule out that
---   revoking anon's table grant here would break live
---   story-flagging once a real story exists to flag. Resolved by one
---   direct check: run
---     SELECT proname, prosecdef FROM pg_proc WHERE proname = 'flag_story';
---   in the Supabase SQL Editor. prosecdef = true means the function
---   runs as its owner (typically bypassing RLS and any caller-level
---   grant), in which case story_flags can be added to this migration
---   safely; prosecdef = false means it runs as the caller (anon), in
---   which case story_flags must keep its grant for anon or
---   flag_story must be converted to SECURITY DEFINER first.
+-- listing_flags and story_flags: BOTH excluded from this migration,
+-- deliberately, as of 2026-12-07. Not because either is unsafe to
+-- touch — both will end up with zero anon/authenticated grants — but
+-- because the 2026-12-06 finding that anon could call flag_story
+-- directly with a fabricated ip_hash (bypassing the trusted Next.js
+-- route's server-derived identification entirely) changed the whole
+-- approach: anon/authenticated EXECUTE on flag_listing/flag_story is
+-- being revoked too, not just adjusted, and the functions themselves
+-- are being replaced (review-cycle dedup, server-only identification).
+-- All of that — the table grants for both flag tables, the function
+-- EXECUTE revocation, and the new function bodies — is one
+-- consolidated, atomic change: see
+-- supabase/migrations/20261208_community_flagging_server_side_repair.sql.
+-- Splitting the table-grant half into this file while the function
+-- half lives elsewhere would leave two migrations whose correctness
+-- depends on each other without either saying so — kept together
+-- instead. Full writeup: docs/PROJECT_GUIDE.md §4.1a.
 --
 -- Already protected before this audit (not touched here):
 -- seeder_content_versions, seeder_payouts,
@@ -126,9 +122,9 @@ BEGIN;
 REVOKE UPDATE, DELETE ON listings FROM anon, authenticated;
 
 -- listing_flags and story_flags are NOT included — see the writeup
--- above. listing_flags stays excluded until anonymous flagging is
--- repaired and verified (docs/PROJECT_GUIDE.md §4.1); story_flags
--- stays excluded pending the prosecdef check described above.
+-- above. Both now live in
+-- supabase/migrations/20261208_community_flagging_server_side_repair.sql,
+-- together with the function changes they depend on.
 
 REVOKE SELECT, INSERT, UPDATE, DELETE ON affiliate_partners FROM anon, authenticated;
 REVOKE SELECT, INSERT, UPDATE, DELETE ON affiliate_resources FROM anon, authenticated;
@@ -157,6 +153,7 @@ REVOKE SELECT, INSERT, UPDATE, DELETE ON stewards FROM anon, authenticated;
 REVOKE SELECT, INSERT, UPDATE, DELETE ON stewardship_claims FROM anon, authenticated;
 REVOKE SELECT, INSERT, UPDATE, DELETE ON stewardship_disputes FROM anon, authenticated;
 REVOKE SELECT, INSERT, UPDATE, DELETE ON stories FROM anon, authenticated;
+-- story_flags and listing_flags: see 20261208_community_flagging_server_side_repair.sql.
 REVOKE SELECT, INSERT, UPDATE, DELETE ON support_resources FROM anon, authenticated;
 REVOKE SELECT, INSERT, UPDATE, DELETE ON synonym_candidates FROM anon, authenticated;
 REVOKE SELECT, INSERT, UPDATE, DELETE ON synonym_groups FROM anon, authenticated;
