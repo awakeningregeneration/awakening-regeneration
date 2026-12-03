@@ -104,12 +104,30 @@ const PUBLIC_LISTING_FIELDS =
   "image_url, steward_id, steward_email, no_public_email, outreach_status, " +
   "bounce_info, outreach_methods, outreach_notes, manual_outreach_at";
 
-// GET
-export async function GET() {
-  const { data, error } = (await supabase
-    .from("listings")
-    .select(PUBLIC_LISTING_FIELDS)
-    .eq("status", "active")) as {
+// GET /api/listings[?state=Oregon]
+//
+// Optional `state` query param scopes the result to one state — the
+// map page passes this once it knows (from the URL, a remembered
+// region, or a direct region change) which state it actually needs,
+// instead of always downloading the entire active-listings table.
+// Omitting it (or passing "All") preserves the original unscoped
+// behavior exactly, for the one remaining case that genuinely needs
+// everything: a first-time visitor with no region signal at all.
+// See docs/PROJECT_GUIDE.md §4 and docs/FLIGHT-READINESS.md §3/§6 for
+// the cost rationale — this was the single most consequential
+// unaddressed cost lever identified there.
+export async function GET(request: Request) {
+  const { searchParams } = new URL(request.url);
+  const stateParam = searchParams.get("state");
+  const normalizedStateParam =
+    stateParam && stateParam.toLowerCase() !== "all" ? normalizeState(stateParam) : null;
+
+  let query = supabase.from("listings").select(PUBLIC_LISTING_FIELDS).eq("status", "active");
+  if (normalizedStateParam) {
+    query = query.eq("state", normalizedStateParam);
+  }
+
+  const { data, error } = (await query) as {
     data: Record<string, unknown>[] | null;
     error: { message: string } | null;
   };
@@ -118,7 +136,22 @@ export async function GET() {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  // Attach location rows for multi-location listings (table may not exist yet — non-blocking)
+  const listings = data || [];
+
+  // Attach location rows for multi-location listings. Fetched
+  // unconditionally (not scoped to this request's listing ids) —
+  // deliberately: this table is tiny (~27 rows total; multi-location
+  // listings are rare) and was never the actual cost problem the
+  // `state` scoping above exists to solve. Scoping it via
+  // `.in("listing_id", ids)` was tried and reverted after live
+  // testing found it broke on any state with more than ~200
+  // listings — a few hundred UUIDs blows past PostgREST/Supabase's
+  // ~16KB request-header limit, the fetch fails, and the failure
+  // silently fell through to an empty map, dropping every multi-
+  // location row for that state. Confirmed live: Oregon's 511 ids
+  // produced a 20KB request URL and a real "Headers Overflow" error.
+  // Fetching the whole (tiny) table and joining client-side, as the
+  // original code did, has no such limit and no real cost either way.
   let locationsMap: Record<string, Array<{ id: string; address: string | null; city: string; state: string; county: string | null; lat: number; lng: number; label: string | null }>> = {};
   try {
     const { data: locationRows } = await supabaseAdmin
@@ -133,7 +166,7 @@ export async function GET() {
   } catch {
     // table not yet created — fall through with empty map
   }
-  const enriched = (data || []).map((l: Record<string, unknown>) => ({
+  const enriched = listings.map((l: Record<string, unknown>) => ({
     ...l,
     locations: locationsMap[l.id as string] ?? [],
   }));

@@ -1,6 +1,6 @@
 # Flight Readiness & Infrastructure Cost Reference
 
-**Status:** living document. Last updated **2026-11-27**.
+**Status:** living document. Last updated **2026-12-05** (second update this date — region-scoping shipped and measured).
 **Purpose:** a single, maintained source of truth for what Canary Commons costs to run, how that scales with real usage, what's already protected against abuse/surprise bills, and what's still open. Written so a nontechnical founder can read the summary and a developer (human or Claude Code) can act on the detail.
 
 Before re-investigating Mapbox/Netlify/Supabase cost or scaling questions from scratch, **read this document first** and update it rather than rebuilding the analysis.
@@ -12,6 +12,7 @@ Before re-investigating Mapbox/Netlify/Supabase cost or scaling questions from s
 - **Current cost: effectively $0/month in infrastructure overage** at today's real traffic (~113 Mapbox web map loads in the most recent billing window). The one exception is Mapbox's Permanent Geocoding product, which has no free tier at all and is already producing small charges from normal listing-placement activity.
 - **The previous primary risk — redundant geocoding, not outage risk — is now fixed.** Through 2026-11-26, the map asked Mapbox to re-identify a region it already knew roughly **5 times per visit** (county selection, marker clicks, Home, and clearing filters each triggered a redundant lookup). As of commit `539b28a` (deployed 2026-11-26), those four triggers are removed; only the initial on-load lookup and genuine free-panning still geocode. The remaining structural risk is **Netlify pausing the entire site** ("Site not available") if its monthly credit allotment is exhausted, on either plan, unless auto-recharge is explicitly on — this is a harder failure mode than anything Mapbox or Supabase does.
 - **Both fixes are now implemented and live in production** (deployed 2026-11-26): the redundant reverse-geocode skip in `app/components/MapClient.tsx` (commit `539b28a`), and the server-only Mapbox geocoding token (commit `cb8a2c8`).
+- **The other primary risk named in the original audit — `/api/listings` shipping the entire listings table on every map open — is also now fixed** (deployed 2026-12-05): the endpoint accepts an optional `?state=` param and the map page scopes its fetch to whichever state it actually needs. Measured against real data the same day: 86–97% smaller payloads for any state other than the current largest one (Oregon). See §3.
 - **Netlify plan and billing history confirmed 2026-11-27:** Personal plan, $9/month, 1,000 credits/month, **auto-recharge disabled**. Two completed billing periods used 192 and 304 credits respectively (well under the allotment); the current period shows ~945 credits remaining as of Nov 27. Since auto-recharge is off, the pause risk described above is live, not hypothetical, if usage ever climbs enough to exhaust the allotment — see §1/§6/§7.
 - **Next actions:** (a) watch the next Mapbox Statistics window to confirm the real post-fix ratio (§2's projection table still uses the pre-fix ~5× figure as a conservative baseline until new data comes in — see §8); (b) confirm Supabase plan + spend-cap status directly in its dashboard — not visible from code (Netlify's is now confirmed, above); (c) watch the Netlify credit balance against the §6 thresholds (500 remaining → review, 250 remaining → purchase/upgrade decision). *(The Mapbox $5 Permanent Geocoding charge is now resolved — see below and §7 — no further action needed on it.)*
 - **When to come back and re-read this document:** after any sustained jump in traffic, after crossing roughly 1,000 active listings, after any Mapbox/Netlify/Supabase pricing change, or before any planned marketing push/campaign. See the checklist in §8.
@@ -69,15 +70,17 @@ Both completed periods used well under half the monthly allotment. The current p
 
 ### Listings and payload size
 
-| Metric | Oct 9, 2026 | Nov 26, 2026 (measured live) |
-|---|---|---|
-| Active listings | 509 | 544 |
-| Multi-location rows (`listing_locations`) | — | 17 |
-| `/api/listings` payload, raw JSON | ~714 KB (reported) | **489 KB** |
-| `/api/listings` payload, gzip (what actually ships) | — | **102 KB** |
-| `/api/listings` payload, brotli | — | **79 KB** |
+| Metric | Oct 9, 2026 | Nov 26, 2026 (measured live) | Dec 5, 2026 (measured live, post region-scoping) |
+|---|---|---|---|
+| Active listings | 509 | 544 | 608 (511 Oregon / 81 Washington / 16 California) |
+| Multi-location rows (`listing_locations`) | — | 17 | 27 |
+| `/api/listings` payload, raw JSON (unscoped) | ~714 KB (reported) | **489 KB** | 565,532 B |
+| `/api/listings` payload, gzip, unscoped (what shipped before region-scoping) | — | **102 KB** | 119,348 B |
+| `/api/listings?state=Oregon`, raw / gzip (the realistic per-visitor case now) | — | — | 472,232 B / 99,787 B |
+| `/api/listings?state=Washington`, raw / gzip | — | — | 78,270 B / 16,303 B |
+| `/api/listings?state=California`, raw / gzip | — | — | 15,032 B / 4,234 B |
 
-Growth rate: +35 active listings over ~48 days ≈ **0.73 listings/day** average so far — well under the 10–20/day bulk-seeding pace being planned.
+Growth rate: +35 active listings over ~48 days (Oct→Nov) ≈ 0.73/day; +64 over the following ~9 days (Nov→Dec) ≈ **~7/day** — a real acceleration, approaching the planned 10–20/day bulk-seeding pace. Worth re-checking this trend at the next update.
 
 The raw-size drop despite more rows is most likely explained by a field-list trim already present in the code (`PUBLIC_LISTING_FIELDS` in `app/api/listings/route.ts` carries a comment noting `removal_token` and other internal-only columns were deliberately excluded) — not independently re-verified against whatever method produced the October figure.
 
@@ -125,8 +128,7 @@ Built from the measured ~5× geocoding ratio and documented tiered pricing above
 ## 3. Listing-growth cost model
 
 - **New listing creation** (public `/submit`, seeder `/place` and `/place/bulk`) always geocodes exactly once per listing — necessary, non-repeating cost. Public submission is rate-limited (20/hr/IP) and capped at 10 locations per submission (§4); seeder placement has no rate limit but requires an authenticated seeder session.
-- **Single-location edits never re-geocode** — the primary listing's lat/lng isn't in the writable field list for either `save-listing` (seeder) or `steward/save` routes. (Side effect, not a cost issue: the pin doesn't move if someone edits the address text.)
-- **Multi-location edits re-geocode unconditionally on every save**, confirmed in both `app/api/seeder/save-listing/route.ts` and `app/api/steward/save/route.ts`: `geocodeForEdit()` runs for every extra location on every save, even when that save only touched the description or a category — and again on every retried save. Currently low-volume (17 multi-location rows total) but worth fixing before multi-location listings and edit/retry volume both grow; **not yet implemented.**
+- **Corrected 2026-12-05** (verified directly against current code during the follow-up audit requested alongside `docs/PROJECT_GUIDE.md`): both of the lines this paragraph used to carry were stale. As of commits `5751fd7`/`295b44b` (2026-12-01) — one day after this document's previous entries were written, which is why the gap existed — both the primary address and every secondary `listing_locations` row only re-geocode when their address/city/state has genuinely changed. An existing row is matched by content (not position or id) and its stored coordinates are reused otherwise. This closes what had been the only *confirmed, not-yet-implemented* cost-leak item in this document — see the §4 "What's verified vs. historical-only" table below, now updated. Implementation: `app/lib/geocodePrimaryAddress.ts` (primary address) and `app/lib/resolveLocationCoordinates.ts` (secondary locations), shared by both `save-listing` (seeder) and `steward/save` routes.
 - **`/api/listings` payload scales directly with total listing count** (§1), and that scaling compounds with visitor growth multiplicatively, not additively — double the listings and double the visitors, and this one payload's total bandwidth quadruples:
 
   | Total active listings | Raw payload | Gzip payload |
@@ -136,7 +138,20 @@ Built from the measured ~5× geocoding ratio and documented tiered pricing above
   | 5,000 | ~4.5 MB | ~935 KB |
   | 20,000 | ~18 MB | ~3.7 MB |
 
-  At 20,000 listings — plausible within a year or two at 10–20/day — every map open ships ~3.7 MB of listing data alone, before map tiles or the app bundle. **No region-scoping or pagination exists on this endpoint today; this is the single most consequential unaddressed cost lever for the medium term** (§5/§6).
+  At 20,000 listings — plausible within a year or two at 10–20/day — this table's un-scoped total would ship ~3.7 MB of listing data alone, before map tiles or the app bundle, to a visitor who opens the map with no region signal at all.
+
+  **Implemented 2026-12-05**: `/api/listings` now accepts an optional `?state=` param, and the map page resolves the active state (from the URL, a remembered region, or a direct region change) before fetching, instead of always requesting the whole table. This closes what had been "the single most consequential unaddressed cost lever" — see `docs/PROJECT_GUIDE.md` §4.2/§6.4 for the full implementation and verification writeup. Measured against real production data the same day (608 active listings, concentrated 511/81/16 across Oregon/Washington/California):
+
+  | Scope | Raw payload | Gzip payload | vs. unscoped |
+  |---|---|---|---|
+  | Unscoped (no region known) | 565,532 B | 119,348 B | — |
+  | Oregon-scoped | 472,232 B | 99,787 B | 17% smaller |
+  | Washington-scoped | 78,270 B | 16,303 B | 86% smaller |
+  | California-scoped | 15,032 B | 4,234 B | 97% smaller |
+
+  Oregon's saving is modest today only because Oregon *is* most of the data right now — the saving grows automatically as seeding spreads across more states, which is the explicit near-term growth plan (§1). The remaining unscoped case (first-time visitor, no region signal at all) still loads everything in one call, same as before — this was never the expensive, repeating cost; a single visitor without a remembered region is a one-time full load, not a recurring one.
+
+  A real bug was caught during this work before it shipped: the first attempt also tried to scope the `listing_locations` join by the returned listings' ids via `.in("listing_id", ids)`. At Oregon's 511 ids this produced a ~20KB request URL, which exceeded PostgREST's ~16KB header limit and failed — silently, since the failure was inside a try/catch — dropping every multi-location listing's locations for that state. Fixed by leaving `listing_locations` an unscoped fetch (it's a 27-row table; it was never the cost problem), confirmed via the same real-data test afterward (6 of Oregon's multi-location listings correctly showed their extra locations again).
 - Permanent Geocoding cost from new placements scales with **seeding pace**, not visitor traffic, and — now that block billing (§1/§7) is confirmed — in **steps of $5 per 1,000 requests per billing cycle**, not a smooth per-request rate: at the planned 10–20 businesses/day (~300–600 placements/month, each one Permanent Geocoding call), that's comfortably within the first 1,000-request block → a flat **$5/month**, regardless of whether it's 300 or 900 placements that month. The next step up only happens if placement + multi-location-edit + retry volume together cross 1,000 requests in a single cycle, at which point cost jumps to $10, then $15, in discrete $5 steps — not gradually. This is a different cost shape than the rest of this document's per-request projections and is worth remembering when extrapolating.
 
 ---
@@ -159,7 +174,7 @@ All four were re-verified directly against the current code during the 2026-11-2
 ### Caching and data-fetching behavior — verified
 
 - `GET /api/listings` and `GET /api/affiliates` both send `Cache-Control: public, s-maxage=30, stale-while-revalidate=60` — real, working mitigation: Supabase is only re-queried roughly once per 30 seconds of sustained traffic, not once per visitor. Does **not** reduce per-visitor bandwidth, only how often Supabase regenerates the response.
-- `/api/listings` fetches the full listings table and the full `listing_locations` table on every call, with no query parameters, no pagination, no region filtering.
+- **Corrected 2026-12-05**: `/api/listings` now accepts an optional `?state=` param and is scoped to it when the map page knows which state it needs (see §3). `listing_locations` is still fetched in full on every call — deliberate, not an oversight; see §3 for why scoping that one specific join caused a real bug and was reverted.
 - The main listings fetch in `MapPageClient.tsx` runs once per page mount (`useEffect` with an empty dependency array) — county/state selection, search, and marker clicks all filter the already-loaded dataset client-side; they do **not** trigger additional `/api/listings` calls.
 
 ### Token architecture and security
@@ -183,8 +198,8 @@ Everything in this §4 table and the token-architecture bullets above was re-che
 |---|---|
 | Server-only geocoding token | ✅ implemented, committed (`cb8a2c8`), **pushed and deployed**, functionally verified in production |
 | Redundant reverse-geocode skip (county-select, marker-click, Home, clear-filters) | ✅ implemented, committed (`539b28a`), **pushed and deployed**, `tsc`/build verified before push, production chunk fingerprint confirmed live post-deploy |
-| Multi-location unconditional re-geocode-on-save fix | recommended (§3), **not implemented** |
-| `/api/listings` region-scoping or pagination | recommended (§3/§6), **not implemented** |
+| Multi-location unconditional re-geocode-on-save fix | ✅ implemented (`5751fd7`/`295b44b`, 2026-12-01), **confirmed correct 2026-12-05** — see §3 |
+| `/api/listings` region-scoping | ✅ implemented and deployed 2026-12-05, measured against real production data — see §3 |
 | Client-side session cache for `/api/listings` on return visits | recommended, **not implemented** |
 
 ---
@@ -215,8 +230,8 @@ Thresholds are grounded in documented provider limits where noted; everything el
 | Netlify bandwidth / function compute | Sep–Oct: 177.7 MB / 3.3 GB-hrs. Oct–Nov: 485.5 MB / 7.9 GB-hrs (both verified) | — *(folded into the credit balance above under the current pricing model)* | — | Watch for a sudden jump in either figure between periods as an early signal before the credit balance itself gets low | Netlify dashboard → Usage |
 | Supabase egress/mo | unknown — plan not verified | 60% of plan allowance *(proposed)* | 90% of plan allowance *(proposed)* | Confirm plan + spend-cap setting; this is the metric that compounds with listing count (§3) | Supabase dashboard → Usage |
 | Supabase database size | unknown | 60% of plan allowance *(proposed)* | 90% of plan allowance *(proposed)* | Check growth is from listings, not an unrelated table (logs, etc.) | Supabase dashboard → Database |
-| `/api/listings` raw payload size | 489 KB | 1 MB *(proposed)* | 2 MB *(proposed)* | Implement region-scoping/pagination (§3/§6) before this becomes materially expensive | Run the measurement script referenced in §8, or `curl` the endpoint directly |
-| Active listing count | 544 | 1,000 *(proposed)* | 5,000 *(proposed)* | Re-run the payload measurement in §1/§3; revisit the region-scoping fix's priority | Supabase `listings` table, `status='active'` count |
+| `/api/listings` raw payload size (per-state, since region-scoping shipped 2026-12-05) | 472 KB (Oregon, the largest state today) | 1 MB *(proposed, per-state)* | 2 MB *(proposed, per-state)* | Watch whether any single state's own payload grows large on its own — region-scoping already prevents nationwide growth from affecting a single-state visitor | Run the measurement script referenced in §8 against `/api/listings?state=<name>` for each state, or `curl` directly |
+| Active listing count | 608 (511 Oregon / 81 Washington / 16 California as of 2026-12-05) | 1,000 *(proposed)* | 5,000 *(proposed)* | Re-run the payload measurement in §1/§3; now that region-scoping is live, this threshold matters most for whichever single state has grown the most | Supabase `listings` table, `status='active'` count, grouped by `state` |
 
 ---
 
@@ -250,6 +265,10 @@ Thresholds are grounded in documented provider limits where noted; everything el
 | 2026-11-26 | `docs/FLIGHT-READINESS.md` created; linked from `CLAUDE.md` | ✅ This document |
 | 2026-11-27 | Netlify plan and billing history verified from account dashboard: Personal, $9/mo, 1,000 credits/mo, auto-recharge disabled; Sep 25–Oct 24 used 192 credits, Oct 25–Nov 24 used 304 credits, current period (Nov 25–Dec 24) ~945 remaining as of Nov 27. Proposed review thresholds recorded (500 remaining → review, 250 remaining → purchase/upgrade decision) as internal operating thresholds, not Netlify-imposed limits | ✅ Verified and recorded (documentation only — no infrastructure or application change) |
 | 2026-11-27 | **$5-for-22-requests Mapbox Permanent Geocoding discrepancy resolved**, per Mapbox Support (Yana, 2026-11-26): the product bills in 1,000-request blocks per cycle ($5 flat per block), not a linear per-request rate — 22 requests correctly falls in the first block. Updated §1 pricing table, §3 listing-growth cost model, §6 thresholds, and §7 to reflect block billing; confirmed existing code already scopes `permanent=true` correctly (only the four routes that store results long-term) | ✅ Resolved and recorded (documentation only — no infrastructure or application change) |
+| 2026-12-05 | **Correction**: the multi-location unconditional re-geocode-on-save item (§3, §4) was already fixed on 2026-12-01 (`5751fd7`/`295b44b`) — one day before this document's 2026-11-27 entries, which is why it was still listed as outstanding. Verified directly against current code this pass. Updated §3 and §4 | ✅ Resolved and recorded (documentation only — this pass) |
+| 2026-12-05 | New `docs/PROJECT_GUIDE.md` created, consolidating `PROJECT_STATE.md`/`PROJECT_MAP.md` into one living project guide; this document's role (infrastructure/cost) is referenced from it, not duplicated | ✅ Documentation only |
+| 2026-12-05 | **`/api/listings` region-scoping shipped** — optional `?state=` param, map client resolves and scopes its fetch to the active state, session-level cache per state visited. Measured against real production data: 86–97% smaller payload for any state other than Oregon (today's largest). A real bug (PostgREST header-length limit on a scoped `listing_locations` join) was caught via measurement before deploy and fixed by leaving that one small join unscoped. See §3 for full numbers | ✅ Implemented, tested against real data, deployed |
+| 2026-12-05 | Supabase grants/RLS audit completed (read-only) — see `docs/PROJECT_GUIDE.md` §4.1a for the full findings. A hardening migration is written and reviewed but intentionally not applied, pending Ren's review | ✅ Audited; migration drafted, not yet run |
 
 ### Review checklist — run this after any of the following
 

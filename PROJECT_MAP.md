@@ -1,5 +1,7 @@
 # Canary Commons — Project Map
 
+**Superseded as of 2026-12-05.** This snapshot predates the seeder system, admin dashboard, Constellation rebuild, compensation system, and most of the platform as it exists today. Current architecture now lives in [`docs/PROJECT_GUIDE.md`](docs/PROJECT_GUIDE.md) §1–§2. Preserved below for historical reference only.
+
 **Purpose:** Static architecture atlas. What IS this system, structurally. Rarely changes. For current work in progress, see PROJECT_STATE.md.
 
 **Last updated:** April 16, 2026

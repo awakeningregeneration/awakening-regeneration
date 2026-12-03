@@ -190,6 +190,65 @@ export default function MapPage() {
     router.replace(qs ? `/map?${qs}` : "/map", { scroll: false });
   }
 
+  // ── Region-scoped listings loading, with a session-level cache ──
+  // /api/listings now accepts an optional ?state= param. This loader
+  // fetches only one state at a time (the grain that already matches
+  // every downstream consumer — stateListings/countyListings/search
+  // all filter whatever's in allListings, unchanged below), merging
+  // each newly-loaded state into what's already known rather than
+  // replacing it — so returning to a state visited earlier this
+  // session is instant, no refetch. "All" (no state resolved — the
+  // genuine first-time-visitor, nothing-to-go-on case) still loads
+  // everything in one call, exactly as before, and is tracked so no later
+  // state-scoped call is ever made once everything is already loaded.
+  // Declared early (before any of its callers) so useCallback dependency
+  // arrays below can reference it without a use-before-declaration error.
+  const loadedStatesRef = useRef<Set<string>>(new Set());
+  const hasLoadedEverythingRef = useRef(false);
+  const loadInFlightRef = useRef<Set<string>>(new Set());
+
+  function normalizeListingsPayload(data: unknown): Listing[] {
+    return (Array.isArray(data) ? data : []).map((item) => ({
+      ...item,
+      name: item.name ?? item.title ?? "Untitled",
+    }));
+  }
+
+  function mergeListingsById(prev: Listing[], incoming: Listing[]): Listing[] {
+    const byId = new Map(prev.map((l) => [l.id, l]));
+    for (const l of incoming) byId.set(l.id, l);
+    return Array.from(byId.values());
+  }
+
+  const ensureStateLoaded = useCallback(async (state: string) => {
+    const isAll = !state || state === "All";
+    const key = isAll ? "__all__" : state;
+
+    if (isAll ? hasLoadedEverythingRef.current : hasLoadedEverythingRef.current || loadedStatesRef.current.has(state)) {
+      return;
+    }
+    if (loadInFlightRef.current.has(key)) return;
+
+    loadInFlightRef.current.add(key);
+    try {
+      const url = isAll ? "/api/listings" : `/api/listings?state=${encodeURIComponent(state)}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      const normalized = normalizeListingsPayload(data);
+
+      if (isAll) {
+        hasLoadedEverythingRef.current = true;
+        setAllListings(normalized);
+      } else {
+        loadedStatesRef.current.add(state);
+        setAllListings((prev) => mergeListingsById(prev, normalized));
+      }
+      setListingsLoaded(true);
+    } finally {
+      loadInFlightRef.current.delete(key);
+    }
+  }, []);
+
   /** Push current region selection into the URL (without adding history) */
   function updateMapUrl(state: string, county: string) {
     const params = new URLSearchParams();
@@ -212,6 +271,7 @@ export default function MapPage() {
     setSelectedCounty(home.county);
     setSelectedId(null);
     updateMapUrl(home.state, home.county);
+    void ensureStateLoaded(home.state);
   }
 
   // Read inside handlePinSelect via refs (not as direct closure values) so
@@ -258,6 +318,7 @@ export default function MapPage() {
         pinRegionSyncRef.current = true;
         setSelectedState(pinState);
         setSelectedCounty(pinCounty || "All");
+        void ensureStateLoaded(pinState);
 
         const params = new URLSearchParams();
         params.set("state", pinState);
@@ -265,23 +326,10 @@ export default function MapPage() {
         router.push(`/map?${params.toString()}`, { scroll: false });
       }
     },
-    [router]
+    [router, ensureStateLoaded]
   );
 
   useEffect(() => {
-    async function loadListings() {
-      const res = await fetch("/api/listings");
-      const data = await res.json();
-
-      const normalized = (Array.isArray(data) ? data : []).map((item) => ({
-        ...item,
-        name: item.name ?? item.title ?? "Untitled",
-      }));
-
-      setAllListings(normalized);
-      setListingsLoaded(true);
-    }
-
     async function loadOnlineResources() {
       try {
         const res = await fetch("/api/affiliates");
@@ -293,7 +341,6 @@ export default function MapPage() {
       }
     }
 
-    void loadListings();
     void loadOnlineResources();
   }, []);
 
@@ -334,8 +381,15 @@ export default function MapPage() {
     const stateFromUrl = searchParams.get("state");
     const countyFromUrl = searchParams.get("county");
 
+    // Tracks whichever region this run actually resolves to, so the
+    // listings fetch below is scoped correctly on every path through
+    // this effect — including the very first run, before any of the
+    // setSelectedState calls above have taken effect.
+    let resolvedState = "All";
+
     if (stateFromUrl) {
       setSelectedState(stateFromUrl);
+      resolvedState = stateFromUrl;
     }
 
     if (countyFromUrl) {
@@ -358,11 +412,13 @@ export default function MapPage() {
         setSelectedState(fallbackRegion.state);
         setSelectedCounty(fallbackRegion.county);
         setSelectedId(null);
+        resolvedState = fallbackRegion.state;
       }
     }
 
+    void ensureStateLoaded(resolvedState);
     urlSyncRanOnceRef.current = true;
-  }, [searchParams]);
+  }, [searchParams, ensureStateLoaded]);
 
   // Deep link: once the region above is set and listings have loaded,
   // select the one matching listing — same setSelectedId the marker
@@ -1498,6 +1554,7 @@ const countyListings = useMemo(() => {
               setSelectedCounty("All");
               setSelectedId(null);
               updateMapUrl(newState, "All");
+              void ensureStateLoaded(newState);
             }}
             onCountyChange={(newCounty) => {
               setSelectedCounty(newCounty);
@@ -1891,6 +1948,7 @@ const countyListings = useMemo(() => {
             setSelectedCounty("All");
             setSelectedId(null);
             updateMapUrl(newState, "All");
+            void ensureStateLoaded(newState);
           }}
           onCountyChange={(newCounty) => {
             setSelectedCounty(newCounty);

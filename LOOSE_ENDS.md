@@ -118,7 +118,7 @@ The "no public email" workflow was built end-to-end but never tested live. Befor
 
 ## Supabase platform changes
 
-- [ ] **Supabase Data API explicit grants — deadline Oct 30, 2026.** Supabase is changing the default behavior so that tables in the `public` schema will no longer be exposed to the Data API (supabase-js, PostgREST, /rest/v1/, /graphql/v1/) without explicit GRANT statements. Effective May 30, 2026 for new projects; Oct 30, 2026 for all existing projects including ours. Existing tables keep their current grants and will continue working — this is forward-looking only.
+- [ ] **Supabase Data API explicit grants — deadline Oct 30, 2026.** *(Note added 2026-12-05: this deadline has now passed with no recorded follow-up. Likely fine in practice — every table added since this note was written has been accessed exclusively via the service-role key, which bypasses this restriction entirely — but not independently confirmed against Supabase's Security Advisor. See `docs/PROJECT_GUIDE.md` §4.1.)* Supabase is changing the default behavior so that tables in the `public` schema will no longer be exposed to the Data API (supabase-js, PostgREST, /rest/v1/, /graphql/v1/) without explicit GRANT statements. Effective May 30, 2026 for new projects; Oct 30, 2026 for all existing projects including ours. Existing tables keep their current grants and will continue working — this is forward-looking only.
 
   **What needs to happen before Oct 30, 2026:**
 

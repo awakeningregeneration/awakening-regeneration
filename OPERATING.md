@@ -8,12 +8,14 @@ https://canarycommons.org/ren/login
 
 ### How to get in (do this first, every time)
 
-1. Go to my login address: https://canarycommons.org/ren/login
-2. Enter my admin email. Use the same email registered as founder/admin — a different address keeps bouncing to a 404.
-3. Check my inbox for the magic-link login email. Click the link (good for 30 minutes). That sets my session.
-4. Now go to https://canarycommons.org/ren/admin — it opens instead of showing 404.
+As of December 2026, my admin session lasts 90 days, so most days I shouldn't need this at all — I can just go straight to https://canarycommons.org/ren/admin and it opens. The steps below are for the (now rare) case where the session has actually expired or I'm on a new device:
 
-A 404 on /ren/admin almost always means "not logged in." The page is built to hide behind a 404, not a login screen. Log in first, then it opens.
+1. Go to my login address: https://canarycommons.org/ren/login — or just try https://canarycommons.org/ren/admin directly; if I'm logged out it now sends me to the login page automatically instead of a dead-end 404.
+2. Enter my admin email. Use the same email registered as founder/admin — a different address keeps bouncing to a 404.
+3. Check my inbox for the magic-link login email. Click the link (good for 30 minutes). That sets my session and sends me straight back to whatever admin page I was trying to reach.
+4. A "Sign out" button now exists in the top-right of the admin page, if I ever need to end my session deliberately (e.g. on a shared device).
+
+A 404 on /ren/admin now only means a genuine mismatch (wrong handle, wrong email) — being simply logged out redirects to the login page instead.
 
 ## Most common task — re-send a seeder's welcome/invite email
 
@@ -25,7 +27,9 @@ Order matters: fix the email in Supabase first, then resend — otherwise it goe
 ## My pages (operator routes — log in first)
 
 - https://canarycommons.org/ren — My seeder dashboard. See all placed listings with status badges, place new listings, trigger Email 1 to stewards, copy outreach letters for contact-form-only businesses, see recognition credits, copy my direct invitation link.
-- https://canarycommons.org/ren/admin — Seeder management hub. Create new seeders (name + email + handle → sends welcome email automatically), view all seeders with placement counts, resend welcome emails per-row. Gated to me only; returns 404 to anyone else.
+- https://canarycommons.org/ren/admin — Admin hub. Tabs: Seeders (create new seeders, placement counts, resend welcome), Constellation (manage topics/approaches/examples), Affiliates (manage contributors and Online Resources), and Compensation (every seeder's balance, Bridge the Commons inquiries with a "record received" action, manual attribution, manual payout recording). Gated to me only; returns 404 to anyone else.
+- https://canarycommons.org/ren/admin/edit — Edit the seeder welcome email and orientation content directly (no code deploy needed). Save-draft vs. publish are separate actions; full version history with restore.
+- https://canarycommons.org/ren/admin/preview — Read-only preview of the welcome email and orientation exactly as a seeder sees them.
 - https://canarycommons.org/ren/place — Place one listing. Single placement form: name, description, category, practices, location, website, steward email. Geocodes automatically; fires Email 1 if a steward email is given.
 - https://canarycommons.org/ren/place/bulk — Place listings in bulk. Paste a JSON array, review each as an editable card, place one at a time. Up to 50 per batch.
 - https://canarycommons.org/ren/map-view — Cross-seeder map view. Every seeder-placed listing across the whole map, grouped by state/county with attribution. For spotting gaps and avoiding duplicates.
@@ -37,7 +41,8 @@ Order matters: fix the email in Supabase first, then resend — otherwise it goe
 
 When I lose the thread, I start here. Every session opens by reading the first three.
 
-- PROJECT_STATE.md — The current state of the build. Read at the start of every session.
+- docs/PROJECT_GUIDE.md — The authoritative, living project guide: architecture, full feature inventory, development status, and outstanding work. Read this first.
+- PROJECT_STATE.md — Detailed session-by-session changelog through Aug 2026. Historical now — current status lives in PROJECT_GUIDE.md.
 - LOOSE_ENDS.md — Small deferred items and technical debt.
 - GROWTH_LIST.md — Future architectural additions, for when the project matures.
 - OPERATING.md — This guide — how to run the platform day to day.
@@ -69,7 +74,7 @@ Security: Never put API keys, service-role keys, webhook secrets, or .env conten
 - Edit a seeder's email, name, or handle — Supabase Studio → seeders table → edit the row directly.
 - Deactivate a seeder — Supabase Studio → set active = false on their seeders row.
 - View/manage founders (contributors) — Supabase Studio → founders table (no admin UI for this).
-- View/manage seeder referral payouts — Supabase Studio → seeder_referrals table.
+- View/manage seeder referral payouts — now mostly doable directly in the Compensation tab (balances, manual attribution, manual payout recording). Supabase Studio → seeder_referrals table is still the place for anything the tab doesn't cover (e.g. correcting a row by hand).
 - Cancel or refund a Stripe subscription/payment — Stripe Dashboard → Customers or Payments.
 - Review synonym candidates — Supabase Studio → synonym_candidates table (status = pending). Monthly digest email has a deep link.
 - Clean up test data — Supabase Studio → delete test rows from founders and seeder_referrals.

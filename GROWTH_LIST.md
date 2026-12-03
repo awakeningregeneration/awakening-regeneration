@@ -225,6 +225,8 @@ experience. The model itself is named clearly on the site.
 
 ## Email 1 / 2 / 3 Strategic Rewrite — May 18 2026
 
+**Superseded (Nov 23, 2026):** the actual outreach rewrite went the opposite direction from the plan below — minimal copy, existing links only, no new CTAs or marketing language (commit `64728d2`). Kept here for historical rationale only; do not use this as a live spec. See `docs/PROJECT_GUIDE.md` §3 ("Deferred or superseded").
+
 The current three-email outreach cadence is functioning correctly
 and reads as honest and grounded. However, all three emails define
 Canary Commons through *intention* (life-forward choices,

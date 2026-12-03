@@ -1,5 +1,7 @@
 # Canary Commons — Project State
 
+**Historical as of 2026-12-05.** Current development status now lives in [`docs/PROJECT_GUIDE.md`](docs/PROJECT_GUIDE.md) §3. This file remains the detailed, session-by-session changelog through Aug 10, 2026 — preserved in full as the historical record of that period, not updated further.
+
 *Living state of the work. Updated at the end of each session.*
 
 *For architectural reference (stack, routes, components, schema), see PROJECT_MAP.md.*

@@ -1,5 +1,9 @@
 # CLAUDE.md — Canary Commons
 
+## Project guide
+
+Before investigating what's built, what's in progress, or what's outstanding, read **[`docs/PROJECT_GUIDE.md`](docs/PROJECT_GUIDE.md)** first — it's the single living reference for architecture, the full functionality inventory, development status, and the outstanding-work backlog. Update it whenever meaningful functionality, architecture, an operational decision, or development status changes — see its own §7 for the convention.
+
 ## Infrastructure cost and flight-readiness
 
 Before investigating Mapbox/Netlify/Supabase cost, scaling, rate limits, or launch-readiness questions, read **[`docs/FLIGHT-READINESS.md`](docs/FLIGHT-READINESS.md)** first — it's the maintained record of prior findings, verified safeguards, decisions already made, and open questions. Update it rather than re-deriving the analysis from scratch.
