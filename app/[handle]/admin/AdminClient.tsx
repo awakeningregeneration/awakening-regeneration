@@ -93,6 +93,11 @@ export default function AdminClient({
     router.refresh();
   }
 
+  async function handleSignOut() {
+    await fetch("/api/seeder/logout", { method: "POST" });
+    router.push(`/${handle}/login`);
+  }
+
   const isFormReady =
     !submitting && !!name.trim() && !!email.trim() && !!urlHandle.trim();
 
@@ -264,10 +269,15 @@ export default function AdminClient({
           <div
             style={{
               display: "flex",
+              justifyContent: "space-between",
+              alignItems: "flex-end",
               borderBottom: "1px solid rgba(100,150,220,0.15)",
               marginBottom: 24,
+              flexWrap: "wrap",
+              gap: 8,
             }}
           >
+          <div style={{ display: "flex", flexWrap: "wrap" }}>
             <Link
               href={`/${handle}`}
               style={{
@@ -331,6 +341,25 @@ export default function AdminClient({
                 </button>
               );
             })}
+          </div>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              style={{
+                background: "none",
+                border: "1px solid rgba(100,150,220,0.2)",
+                borderRadius: 8,
+                padding: "6px 14px",
+                fontSize: "0.82rem",
+                color: "#4a5d73",
+                cursor: "pointer",
+                marginBottom: 8,
+                alignSelf: "flex-end",
+              }}
+            >
+              Sign out
+            </button>
           </div>
 
           {activeTab === "constellation" && <ConstellationAdmin handle={handle} />}

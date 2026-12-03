@@ -1,16 +1,20 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/app/lib/supabaseAdmin";
 import { generateVerificationToken } from "@/app/lib/stewardshipTokens";
+import { sanitizeInternalRedirect } from "@/app/lib/seederAuth";
 import { resend, FROM_EMAIL } from "@/app/lib/resend";
 import { seederLoginLinkEmail } from "@/app/lib/emails/seederLoginLink";
 
 /**
  * POST /api/seeder/login-request
  *
- * Accepts { email, handle }. If the email/handle combination matches
- * an active seeder, generates a 30-minute magic link and sends it.
- * Always returns { success: true } regardless of match — never reveals
- * whether the email/handle exists.
+ * Accepts { email, handle, next? }. If the email/handle combination
+ * matches an active seeder, generates a 30-minute magic link and
+ * sends it. `next` (the page the seeder was trying to reach, e.g.
+ * /ren/admin) is validated and, if it checks out, carried through the
+ * magic link so a successful login returns them there. Always returns
+ * { success: true } regardless of match — never reveals whether the
+ * email/handle exists.
  */
 
 // In-memory rate limit: max 5 requests per hour per IP+handle.
@@ -20,7 +24,7 @@ const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { email, handle } = body;
+    const { email, handle, next } = body;
 
     if (!email || !handle) {
       return NextResponse.json({ success: true });
@@ -68,7 +72,10 @@ export async function POST(req: Request) {
 
     // Send email
     const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.canarycommons.org";
-    const loginUrl = `${siteUrl}/api/seeder/auth?token=${encodeURIComponent(token)}`;
+    const safeNext = sanitizeInternalRedirect(typeof next === "string" ? next : null, seeder.url_handle);
+    const loginUrl = `${siteUrl}/api/seeder/auth?token=${encodeURIComponent(token)}${
+      safeNext ? `&next=${encodeURIComponent(safeNext)}` : ""
+    }`;
     const emailContent = seederLoginLinkEmail({
       name: seeder.name,
       loginUrl,

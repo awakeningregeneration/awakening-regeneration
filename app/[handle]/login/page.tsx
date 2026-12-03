@@ -1,17 +1,35 @@
 "use client";
 
-import { useState } from "react";
-import { useParams } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useParams, useSearchParams } from "next/navigation";
 
 /**
  * Seeder login page at /[handle]/login.
  * Public — no auth required.
  * Sends a magic-link email via POST /api/seeder/login-request.
+ *
+ * An optional ?next= param (the page that redirected here, e.g.
+ * /ren/admin) is forwarded along so a successful login returns the
+ * seeder to where they were headed — validated server-side before
+ * ever being used in a redirect, never trusted as-is.
+ *
+ * Wrapped in its own Suspense boundary so reading the search params
+ * here doesn't force the rest of the app out of static rendering.
  */
 
 export default function SeederLoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <SeederLoginForm />
+    </Suspense>
+  );
+}
+
+function SeederLoginForm() {
   const params = useParams<{ handle: string }>();
   const handle = params.handle;
+  const searchParams = useSearchParams();
+  const next = searchParams.get("next");
 
   const [email, setEmail] = useState("");
   const [submitted, setSubmitted] = useState(false);
@@ -26,7 +44,7 @@ export default function SeederLoginPage() {
       await fetch("/api/seeder/login-request", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email.trim(), handle }),
+        body: JSON.stringify({ email: email.trim(), handle, next }),
       });
     } catch {
       // Silently handle — generic success message regardless

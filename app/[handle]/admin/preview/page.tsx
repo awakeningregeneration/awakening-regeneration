@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { supabaseAdmin } from "@/app/lib/supabaseAdmin";
@@ -37,7 +37,7 @@ export default async function AdminPreviewPage({
   const cookieStore = await cookies();
   const sessionCookie = cookieStore.get("cc_seeder_session")?.value;
   const session = getSeederSessionFromCookieValue(sessionCookie);
-  if (!session) notFound();
+  if (!session) redirect(`/${handle}/login?next=${encodeURIComponent(`/${handle}/admin/preview`)}`);
   if (session.handle !== handle) notFound();
 
   const { data: adminSeeder } = await supabaseAdmin

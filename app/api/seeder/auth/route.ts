@@ -1,18 +1,29 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/app/lib/supabaseAdmin";
 import { isTokenExpired } from "@/app/lib/stewardshipTokens";
+import { sanitizeInternalRedirect } from "@/app/lib/seederAuth";
 import { createHmac } from "crypto";
 
 /**
- * GET /api/seeder/auth?token=xxx
+ * GET /api/seeder/auth?token=xxx&next=/handle/admin
  *
  * Validates a magic-link token, marks it as used, creates a signed
- * 30-day session cookie, and redirects to the seeder's dashboard
- * (or /start if orientation is incomplete).
+ * session cookie, and redirects either to `next` (if present and
+ * validated as belonging to this seeder's own pages — see
+ * sanitizeInternalRedirect) or to the seeder's dashboard (or /start
+ * if orientation is incomplete).
+ *
+ * Session length is 30 days for every seeder except the admin account
+ * (the one matching ADMIN_SEEDER_EMAIL), which gets a 90-day cookie —
+ * she's the sole admin and visits daily, so a long-lived session on
+ * that one account avoids repeated magic-link requests without
+ * weakening every other seeder's session.
  */
 
 const SESSION_SECRET = process.env.SEEDER_SESSION_SECRET!;
+const ADMIN_SEEDER_EMAIL = process.env.ADMIN_SEEDER_EMAIL;
 const THIRTY_DAYS_S = 30 * 24 * 60 * 60;
+const NINETY_DAYS_S = 90 * 24 * 60 * 60;
 
 function signPayload(payload: object): string {
   const json = JSON.stringify(payload);
@@ -25,6 +36,7 @@ function signPayload(payload: object): string {
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const token = searchParams.get("token");
+  const nextParam = searchParams.get("next");
 
   if (!token) {
     return NextResponse.redirect(new URL("/", req.url));
@@ -67,7 +79,7 @@ export async function GET(req: Request) {
   // Get seeder details
   const { data: seeder } = await supabaseAdmin
     .from("seeders")
-    .select("id, url_handle, orientation_completed_at")
+    .select("id, email, url_handle, orientation_completed_at")
     .eq("id", loginToken.seeder_id)
     .single();
 
@@ -76,12 +88,17 @@ export async function GET(req: Request) {
   }
 
   // Create signed session cookie
-  const exp = Math.floor(Date.now() / 1000) + THIRTY_DAYS_S;
+  const sessionLengthS =
+    ADMIN_SEEDER_EMAIL && seeder.email === ADMIN_SEEDER_EMAIL ? NINETY_DAYS_S : THIRTY_DAYS_S;
+  const exp = Math.floor(Date.now() / 1000) + sessionLengthS;
   const payload = { seeder_id: seeder.id, handle: seeder.url_handle, exp };
   const signed = signPayload(payload);
 
+  // The orientation gate still applies regardless of `next` — an
+  // incomplete orientation always goes to /start first, same as the
+  // dashboard page's own gate.
   const redirectPath = seeder.orientation_completed_at
-    ? `/${seeder.url_handle}`
+    ? sanitizeInternalRedirect(nextParam, seeder.url_handle) ?? `/${seeder.url_handle}`
     : `/${seeder.url_handle}/start`;
 
   const response = NextResponse.redirect(new URL(redirectPath, req.url));
@@ -90,7 +107,7 @@ export async function GET(req: Request) {
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
-    maxAge: THIRTY_DAYS_S,
+    maxAge: sessionLengthS,
   });
 
   return response;

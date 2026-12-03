@@ -1,13 +1,15 @@
 import { cookies } from "next/headers";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { supabaseAdmin } from "@/app/lib/supabaseAdmin";
 import { getSeederSessionFromCookieValue } from "@/app/lib/seederAuth";
 import AdminClient from "./AdminClient";
 
 /**
  * Admin page at /[handle]/admin.
- * Three-gate auth: session → handle match → admin email match.
- * Returns 404 on any failure — admin page does not reveal its existence.
+ * Three-gate auth: session → handle match → admin email match. No
+ * session at all redirects to login (so bookmarking this page just
+ * works once logged in); a handle or email mismatch still 404s —
+ * this page doesn't reveal its existence to anyone else.
  *
  * Fetches all seeders and placement counts for the admin list view.
  */
@@ -26,7 +28,7 @@ export default async function AdminPage({
   const sessionCookie = cookieStore.get("cc_seeder_session")?.value;
   const session = getSeederSessionFromCookieValue(sessionCookie);
 
-  if (!session) notFound();
+  if (!session) redirect(`/${handle}/login?next=${encodeURIComponent(`/${handle}/admin`)}`);
 
   // ── Gate 2: handle match ──
   if (session.handle !== handle) notFound();

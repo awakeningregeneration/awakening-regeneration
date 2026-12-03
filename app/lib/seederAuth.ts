@@ -74,3 +74,24 @@ export function getSeederSessionFromCookieValue(
   if (!value) return null;
   return verifySeederCookie(value);
 }
+
+/**
+ * Validates a "return to this page after login" target before it's
+ * ever used in a redirect — must be a relative, same-origin path
+ * scoped to this specific seeder's own pages. Rejects protocol-
+ * relative URLs ("//evil.com"), absolute URLs ("https://..."), and
+ * any path outside this seeder's own /{handle} namespace. Returns
+ * null (meaning: fall back to the default post-login destination)
+ * for anything that doesn't pass.
+ */
+export function sanitizeInternalRedirect(
+  next: string | null | undefined,
+  handle: string
+): string | null {
+  if (!next) return null;
+  if (!next.startsWith("/") || next.startsWith("//")) return null;
+  if (next.includes("://")) return null;
+  const prefix = `/${handle}`;
+  if (next !== prefix && !next.startsWith(`${prefix}/`)) return null;
+  return next;
+}
