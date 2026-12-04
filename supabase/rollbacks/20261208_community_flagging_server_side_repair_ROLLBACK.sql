@@ -1,37 +1,26 @@
 -- ============================================================
 -- ROLLBACK for supabase/migrations/20261208_community_flagging_server_side_repair.sql.
--- FINALIZED 2026-12-07 against Query 0's real captured output —
--- the function bodies below are pasted verbatim from the live
--- catalog (not reconstructed from behavioral testing), so this is
--- now a genuine, exact restoration, not the honest-placeholder
--- version from the prior draft.
+-- FULLY FINALIZED 2026-12-07 against the complete catalog reconciliation
+-- (Query 0 through 6, all returned and reconciled) — nothing in this
+-- rollback is an assumption or a placeholder:
+-- - The function bodies below are pasted verbatim from Query 0's
+--   captured output, including the dead 4-arg flag_listing overload.
+-- - Table grants (listing_flags/story_flags) restore the exact seven
+--   privileges Query 2 confirmed were really there.
+-- - The restored unique constraints below use the exact names and
+--   column lists Query 5 found in the catalog.
+-- - EXECUTE is restored to PUBLIC, not just anon/authenticated — Query
+--   6's real ACL output showed the original grant was the Postgres
+--   default (EXECUTE granted to PUBLIC on function creation, never
+--   revoked), not a narrower anon/authenticated-only grant.
 --
 -- Kept outside supabase/migrations/ — a contingency script, not a
 -- forward migration to run in sequence.
---
--- Table-level grants (listing_flags/story_flags) are now ALSO proven
--- exact — Query 2, run 2026-12-07, confirmed the true original grant
--- was all seven of SELECT/INSERT/UPDATE/DELETE/TRUNCATE/REFERENCES/
--- TRIGGER on both tables, restored exactly below.
---
--- ONE REMAINING IMPRECISION, stated plainly: the exact EXECUTE grants
--- each original function held (which roles, via which ACL entries)
--- were never read directly from the catalog (that requires Query 6,
--- requested but not yet returned — see the diagnostics file). The
--- GRANTs below restore EXECUTE to anon AND authenticated on every
--- restored function, which matches confirmed BEHAVIOR (anon could
--- reach the live flag_listing and flag_story before this migration;
--- `authenticated` sessions don't exist as a distinct real pathway
--- anywhere in this codebase, so granting it back alongside anon is
--- the same safe default pattern used throughout this audit) — not
--- independently proven against the catalog the way the function
--- bodies below are. Run Query 6 and compare before relying on this
--- for anything beyond "flagging works for anon again."
 -- ============================================================
 
 BEGIN;
 
--- ── Reverse Step 7: restore anon/authenticated table access.
+-- ── Reverse Step 8: restore anon/authenticated table access.
 -- Confirmed via Query 2 (2026-12-07): the true original grant on
 -- both tables was all seven of SELECT, INSERT, UPDATE, DELETE,
 -- TRUNCATE, REFERENCES, TRIGGER — restoring exactly that, proven
@@ -39,12 +28,12 @@ BEGIN;
 GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON listing_flags TO anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON story_flags TO anon, authenticated;
 
--- ── Reverse Step 5/6: drop the admin moderation functions this
+-- ── Reverse Step 6/7: drop the admin moderation functions this
 -- migration added ──
 DROP FUNCTION IF EXISTS public.admin_resolve_listing_flags(uuid, text, text);
 DROP FUNCTION IF EXISTS public.admin_resolve_story_flags(uuid, text, text);
 
--- ── Reverse Step 2/3/4: drop the new flag_listing/flag_story,
+-- ── Reverse Step 3/4/5: drop the new flag_listing/flag_story,
 -- restore the exact original bodies (verbatim from Query 0) ──
 DROP FUNCTION IF EXISTS public.flag_listing(uuid, text, text, text);
 DROP FUNCTION IF EXISTS public.flag_story(uuid, text, text, text);
@@ -177,12 +166,26 @@ begin
 end;
 $function$;
 
--- Restore EXECUTE to anon/authenticated on all three restored
--- functions — see this file's header for the one remaining
--- imprecision (exact ACL not independently re-verified via Query 6).
-GRANT EXECUTE ON FUNCTION public.flag_listing(uuid, text, text, text) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.flag_listing(uuid, text, date, text, text) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.flag_story(uuid, text, date, text, text) TO anon, authenticated;
+-- Restore EXECUTE to PUBLIC on all three restored functions — Query
+-- 6's real ACL output showed the original grant was the Postgres
+-- default (PUBLIC, i.e. every role, including but not limited to
+-- anon/authenticated/service_role), never narrowed to specific
+-- roles. Granting to PUBLIC is the exact restoration, not an
+-- approximation.
+GRANT EXECUTE ON FUNCTION public.flag_listing(uuid, text, text, text) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION public.flag_listing(uuid, text, date, text, text) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION public.flag_story(uuid, text, date, text, text) TO PUBLIC;
+
+-- ── Reverse Step 2: restore the original stale unique constraints,
+-- drop the new review-cycle-scoped partial unique indexes. Exact
+-- names and column lists from Query 5 (2026-12-07). Must run before
+-- Reverse Step 1 drops reviewed_at, since the partial indexes
+-- reference that column. ──
+DROP INDEX IF EXISTS listing_flags_outstanding_visitor_idx;
+DROP INDEX IF EXISTS story_flags_outstanding_visitor_idx;
+
+ALTER TABLE listing_flags ADD CONSTRAINT listing_flags_listing_id_ip_hash_day_key UNIQUE (listing_id, ip_hash, day);
+ALTER TABLE story_flags ADD CONSTRAINT story_flags_story_ip_unique UNIQUE (story_id, ip_hash);
 
 -- ── Reverse Step 1: drop the new columns ──
 -- Only safe once nothing still reads them — confirm the Community

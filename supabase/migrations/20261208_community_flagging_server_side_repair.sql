@@ -1,6 +1,7 @@
 -- ============================================================
 -- Community flagging — full repair, revised approach (2026-12-07),
--- RECONCILED AGAINST THE REAL CATALOG (2026-12-07, Query 0/1 results).
+-- FULLY RECONCILED AGAINST THE REAL CATALOG (2026-12-07, Query 0-6,
+-- all seven returned and reconciled — nothing left open).
 -- NOT YET APPLIED. Supersedes and replaces both
 -- 20261206_flag_listing_security_definer_fix.sql and
 -- 20261207_revoke_listing_flags_grant_after_repair.sql (deleted —
@@ -63,23 +64,22 @@
 --    for both functions.
 --
 -- 3. flag_story's real body catches `unique_violation` on its
---    INSERT — proof a UNIQUE constraint exists on story_flags (most
---    likely (story_id, ip_hash, day), matching its day-based dedup).
---    This audit does not yet have that constraint's exact name
---    (requires one more catalog query — see the diagnostics file's
---    new Query 5/6, requested separately) and does NOT block this
---    migration on it: both new function bodies below wrap their
---    INSERT in the same defensive pattern flag_story's own real code
---    already uses (catch unique_violation, treat it as a duplicate)
---    rather than assume no such constraint will ever fire under the
---    new review-cycle dedup logic. Worst case if a stale, still-
---    present constraint does fire on an edge case (e.g. two different
---    review cycles that happen to land on the same calendar day): the
---    flag is treated as a duplicate and silently not counted — never
---    an error, never a crash, just slightly more conservative than
---    the new design strictly intends. Dropping the stale constraint
---    once its real name is known is recommended cleanup, not a
---    blocker — see the end of this file.
+--    INSERT — proof a UNIQUE constraint exists on story_flags. Query
+--    5 (run 2026-12-07) found both real constraints, and both are
+--    now explicitly dropped and replaced in Step 2 below:
+--    `listing_flags_listing_id_ip_hash_day_key` UNIQUE(listing_id,
+--    ip_hash, day), and — a genuine surprise —
+--    `story_flags_story_ip_unique` UNIQUE(story_id, ip_hash), with NO
+--    day component at all. That means stories were never actually
+--    exposed to the multi-day manipulation vector §4.1b describes —
+--    a given visitor could only ever flag a given story once, full
+--    stop — only to the separate fabricated-hash vector this
+--    migration closes. Both stale constraints are replaced with a
+--    partial unique index scoped to the new semantics (one
+--    outstanding flag per visitor per item, enforced at the database
+--    level, not just in the function's own SELECT EXISTS check) —
+--    see Step 2's full rationale, including the concurrency bug this
+--    closes that the application-level check alone couldn't.
 --    This also resolves what would otherwise have needed a separate
 --    "does any NOT NULL column lack a default" check (the originally
 --    planned Query 4): both confirmed real INSERTs populate exactly
@@ -98,7 +98,7 @@
 --    SEVEN of SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES,
 --    TRIGGER — not just the four this audit could see through the
 --    REST API alone. The original draft of this migration only
---    revoked four; Step 7 below now revokes all seven, explicitly
+--    revoked four; Step 8 below now revokes all seven, explicitly
 --    named, now provably exact rather than a partial, best-effort
 --    guess. The same finding applies to every other table in this
 --    database — see 20261205_revoke_anon_authenticated_grants_audit.sql,
@@ -143,16 +143,12 @@
 -- 5. Two new admin-only functions back the Community Review tab's
 --    restore/dismiss/retain-hidden actions (docs/PROJECT_GUIDE.md §4.1c).
 --
--- STILL OPEN, NOT BLOCKING THIS MIGRATION (see the diagnostics file):
--- Query 5 — the exact unique constraint(s) on listing_flags/
--- story_flags, for a clean follow-up DROP CONSTRAINT instead of
--- relying on the defensive exception handler forever. Query 6 —
--- exact current EXECUTE grants per function signature (including the
--- dead flag_listing overload), so the rollback can state exactly what
--- it's restoring rather than a reasonable, behavior-based assumption.
--- Both are the only two remaining open items in this entire audit as
--- of 2026-12-07 — everything else Query 0/1/2/4 could answer has now
--- been reconciled into this file and its rollback.
+-- NOTHING REMAINS OPEN as of 2026-12-07 (fourth and final
+-- reconciliation pass): Query 5 (real constraint names, resolved in
+-- Step 2) and Query 6 (exact EXECUTE ACL — PUBLIC, not just
+-- anon/authenticated, see the rollback) have both been run and fully
+-- reconciled into this file and its paired rollback. No follow-up
+-- migration is outstanding from this audit.
 -- ============================================================
 
 BEGIN;
@@ -163,13 +159,45 @@ ALTER TABLE listing_flags ADD COLUMN IF NOT EXISTS reviewed_by text;
 ALTER TABLE story_flags ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
 ALTER TABLE story_flags ADD COLUMN IF NOT EXISTS reviewed_by text;
 
--- ── Step 2: drop both confirmed existing flag_listing overloads and
+-- ── Step 2: reconcile the stale, day/no-review-cycle-aware unique
+-- constraints (found via Query 5, run 2026-12-07) with the new
+-- review-cycle dedup model ──
+--
+-- Query 5 found the real constraints: listing_flags has
+-- `listing_flags_listing_id_ip_hash_day_key` UNIQUE(listing_id,
+-- ip_hash, day) — exactly the per-day scoping the multi-day
+-- manipulation finding (§4.1b) described. story_flags has
+-- `story_flags_story_ip_unique` UNIQUE(story_id, ip_hash) — NO day
+-- component at all, meaning stories were never actually vulnerable
+-- to the multi-day vector (a given visitor could only ever flag a
+-- given story once, full stop) — only to the separate fabricated-
+-- hash vector this whole migration closes. Both are now stale under
+-- the new reviewed_at-based dedup and are dropped, replaced with a
+-- PARTIAL unique index matching the new semantics exactly: at most
+-- one OUTSTANDING (reviewed_at IS NULL) flag per visitor per item.
+-- This isn't just cleanup — it closes a real race the application-
+-- level dedup check alone can't: two concurrent flag submissions from
+-- the same visitor, hitting the SELECT EXISTS check before either
+-- commits, would otherwise both insert and double-count. The database
+-- now rejects the second one outright (caught by the exception
+-- handlers in Step 4/5 below, already written to treat any
+-- unique_violation as a duplicate) instead of relying on application
+-- logic alone.
+ALTER TABLE listing_flags DROP CONSTRAINT IF EXISTS listing_flags_listing_id_ip_hash_day_key;
+ALTER TABLE story_flags DROP CONSTRAINT IF EXISTS story_flags_story_ip_unique;
+
+CREATE UNIQUE INDEX IF NOT EXISTS listing_flags_outstanding_visitor_idx
+  ON listing_flags (listing_id, ip_hash) WHERE reviewed_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS story_flags_outstanding_visitor_idx
+  ON story_flags (story_id, ip_hash) WHERE reviewed_at IS NULL;
+
+-- ── Step 3: drop both confirmed existing flag_listing overloads and
 -- the one existing flag_story, by their exact real signatures ──
 DROP FUNCTION IF EXISTS public.flag_listing(uuid, text, text, text);
 DROP FUNCTION IF EXISTS public.flag_listing(uuid, text, date, text, text);
 DROP FUNCTION IF EXISTS public.flag_story(uuid, text, date, text, text);
 
--- ── Step 3: create the one new flag_listing ──
+-- ── Step 4: create the one new flag_listing ──
 -- Response contract preserved exactly as app/components/MapClient.tsx
 -- reads it: { status: "duplicate" } or { status: "ok" | "hidden",
 -- flag_count: <int> } — matches the real, confirmed 5-arg body this
@@ -225,14 +253,14 @@ BEGIN
 END;
 $$;
 
--- ── Step 4: create the one new flag_story ──
+-- ── Step 5: create the one new flag_story ──
 -- Response contract preserved exactly as the real, confirmed body
 -- this replaces returns: { status: 'duplicate', flag_count } or
 -- { status: <current status, e.g. 'active' or 'hidden'>, flag_count }
 -- — matching exactly what app/stories/StoriesPageClient.tsx reads
 -- ({status:"duplicate"} / {status:"hidden"} / anything else treated
 -- as plain success). No longer SECURITY DEFINER — now that EXECUTE
--- is revoked from anon/authenticated (Step 6) and only service_role
+-- is revoked from anon/authenticated (Step 7) and only service_role
 -- (which already bypasses RLS) can call this, SECURITY DEFINER does
 -- no further protective work; removing it is a simplification, not
 -- a weakening, and brings both functions to the same, honest
@@ -283,7 +311,7 @@ BEGIN
 END;
 $$;
 
--- ── Step 5: admin moderation functions, backing the Community Review
+-- ── Step 6: admin moderation functions, backing the Community Review
 -- tab (docs/PROJECT_GUIDE.md §4.1c) — unaffected by the Query 0/1
 -- findings, brand new, no prior version to reconcile against ──
 --
@@ -355,7 +383,7 @@ BEGIN
 END;
 $$;
 
--- ── Step 6: lock down execution — service_role only, for all four
+-- ── Step 7: lock down execution — service_role only, for all four
 -- functions. Hardcoded to the exact confirmed signatures — no
 -- dynamic lookup needed now that Query 0/1 removed the ambiguity. ──
 REVOKE EXECUTE ON FUNCTION public.flag_listing(uuid, text, text, text) FROM anon, authenticated, PUBLIC;
@@ -367,7 +395,7 @@ GRANT EXECUTE ON FUNCTION public.admin_resolve_listing_flags(uuid, text, text) T
 REVOKE EXECUTE ON FUNCTION public.admin_resolve_story_flags(uuid, text, text) FROM anon, authenticated, PUBLIC;
 GRANT EXECUTE ON FUNCTION public.admin_resolve_story_flags(uuid, text, text) TO service_role;
 
--- ── Step 7: table grants — no anon/authenticated access needed on
+-- ── Step 8: table grants — no anon/authenticated access needed on
 -- either flag table anymore. Confirmed via Query 2 (run 2026-12-07):
 -- both tables currently grant anon/authenticated all seven of
 -- SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER — the
@@ -381,7 +409,7 @@ REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON story_fl
 
 COMMIT;
 
--- ── Step 8: verify ──
+-- ── Step 9: verify ──
 SELECT proname, prosecdef AS is_security_definer,
        pg_get_function_identity_arguments(oid) AS signature
 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -401,9 +429,11 @@ WHERE n.nspname = 'public'
 -- RPC test directly (not through the route) against a disposable
 -- fixture and confirm it now fails with 42501 instead of succeeding.
 --
--- RECOMMENDED FOLLOW-UP CLEANUP (not blocking, not included here):
--- once Query 5/6 (diagnostics file) identify the real unique
--- constraint name(s) on listing_flags/story_flags, drop the stale
--- day-based one(s) with a small separate migration — the defensive
--- exception handlers in Step 3/4 above make this safe to defer.
+-- Query 5 and Query 6 (diagnostics file) have both now been run and
+-- reconciled directly into this file — Step 2 above drops the real,
+-- named stale constraints and replaces them with a review-cycle-
+-- scoped partial unique index, and the paired rollback restores
+-- EXECUTE to PUBLIC (Query 6's confirmed real ACL, not an
+-- approximation) rather than just anon/authenticated. No follow-up
+-- migration is outstanding from this audit.
 -- ============================================================
