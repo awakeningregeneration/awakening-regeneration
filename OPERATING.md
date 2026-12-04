@@ -84,7 +84,7 @@ Security: Never put API keys, service-role keys, webhook secrets, or .env conten
 - Update Stripe price IDs (repricing) — Stripe → create new Prices, then update STRIPE_PRICE_TIER_1/2/3 in Netlify env vars + .env.local.
 - Verify steward claims manually — Supabase Studio → stewardship_claims + stewards tables, or /api/steward/reverify with the old token.
 - Remove a listing (admin) — steward or seeder can do it through their flows; for admin removal, edit do_not_list_level in Supabase.
-- Review a hidden (over-flagged) listing or story — use the new **Community Review** tab in the admin dashboard (added Dec 2026): Restore, Dismiss, or Retain Hidden, with full flag history. Its action buttons depend on the pending database migration (docs/PROJECT_GUIDE.md §4.1/§4.1b) — until that's applied, fall back to Supabase Studio → listings or stories table → filter status = hidden, set status back to active.
+- Review a hidden (over-flagged) listing or story — use the **Community Review** tab in the admin dashboard (added Dec 2026): Restore, Dismiss, or Retain Hidden, with full flag history. Live in production and verified as of Dec 8, 2026 (docs/PROJECT_GUIDE.md §4.1c/§6.9).
 
 ## Troubleshooting — start here when something's off
 
@@ -94,7 +94,7 @@ Security: Never put API keys, service-role keys, webhook secrets, or .env conten
 - A payment didn't record — Stripe (payment + webhook logs) → Supabase (did the row land?).
 - Map won't load — Mapbox → token + usage.
 - Email sending as wrong address / not at all — Resend → domain verification → then DNS records.
-- "Flag this listing" doesn't work for visitors — known bug as of Dec 2026, revised fix written but not yet run (docs/PROJECT_GUIDE.md §4.1/§4.1b). "Flag this story" currently works for visitors but is being closed off to direct API abuse by the same pending migration — no visible change for real users either way.
+- ~~"Flag this listing" doesn't work for visitors~~ — fixed, deployed, and verified Dec 8, 2026 (docs/PROJECT_GUIDE.md §4.1b/§6.9). Both "Flag this listing" and "Flag this story" work correctly for visitors now.
 
 ---
 
