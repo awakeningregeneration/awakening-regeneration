@@ -1,0 +1,121 @@
+# Phase B — Deployment Checklist
+
+**Status:** preparation complete. **Nothing has been deployed. No production migration has been applied.** This document is the actionable sequence for when you're ready to proceed — it does not authorize proceeding on its own.
+**Date:** 2026-12-09 (corrections of 2026-12-04 incorporated: the counter is now backward-compatible by design, which resolves §3 Step B's earlier inconsistency and removes the counter as an order-sensitive step; the rollback section now distinguishes a safe partial rollback from a full one that reopens the privacy exposure).
+**Covers:** the two foundational fixes (direct-REST privacy bypass; state-specific CDN caching) and Phase B's database/API layer (illumination endpoints, detail/search endpoints, lights-counter RPC). **Does not cover** the WebGL rendering wiring into `MapClient.tsx` — that's explicitly not started (see `docs/SUSTAINABLE_GROWTH_ARCHITECTURE.md` §6 Phase B, "Outstanding").
+**Companion documents:** `docs/SUSTAINABLE_GROWTH_ARCHITECTURE.md` (full design and status), `docs/DATABASE_BACKUP_RECOVERY.md` (backup procedure — **do this first**), `docs/PROJECT_GUIDE.md` §4.1 (tracking table).
+
+---
+
+## 0. Before anything else: back up
+
+**Done, 2026-12-04.** A current production backup exists, is encrypted, and has been restore-tested against a disposable local database (data integrity and permissions both confirmed — see `docs/DATABASE_BACKUP_RECOVERY.md` §3.4). The daily recurring schedule is installed and tested too. See that document for the full record before relying on this for the actual Phase B deployment.
+
+---
+
+## 1. The one rule that makes this safe
+
+**The pre-Phase-B app code and the Phase-B migration's `REVOKE SELECT ON listings` must never be simultaneously live.** Every other combination is safe. Specifically:
+
+- **Currently live in production:** the OLD `/api/listings` GET handler, which reads `listings` using the **anon** client. If the migration (which revokes `anon`'s SELECT on `listings`) is applied before the new app code is deployed, the public listings endpoint — the core of the map and list view — breaks immediately for every visitor.
+- **The new app code is safe under both grant states** for everything that actually matters today: GET and POST on `/api/listings` both already avoid depending on `anon` SELECT (GET now uses the service-role client; POST's insert never chains `.select()`, so it only ever needed INSERT, which the migration never touches — verified directly: a plain anon INSERT with no RETURNING still succeeds after the migration; a chained `.select()`/RETURNING would not).
+- **The lights counter (`/api/listings/count`) is no longer order-sensitive, by correction.** It previously called a new RPC, `get_active_listings_count()`, that wouldn't exist until the migration ran — meaning it would have broken for however long the gap between app deploy and migration lasted. That asymmetry is exactly what made the original version of this checklist's Step B inconsistent (it told you to confirm the counter "still works exactly as before" at a point where, by this section's own logic, it was expected not to). **Fixed, not just reworded:** the route now tries the new RPC first and falls back to the pre-Phase-B direct count if the RPC doesn't exist yet — verified directly in both states (RPC missing → falls back and returns the correct count; RPC present → uses it, falls back path correctly denied by the grant). The counter now works correctly regardless of which side of the migration you're on.
+- **The three brand-new endpoints** (`/api/map/illumination`, `/api/listings/[id]`, `/api/search`) will return errors if hit between app deploy and migration (their RPCs don't exist yet) — but nothing in production traffic calls them (the map's feature flag defaults off, and nothing links to the other two), so this has no user-facing effect either way.
+
+**Conclusion — with the above, nothing user-facing is order-sensitive. Deploy in this order anyway, because it's still the more natural sequence:**
+1. Deploy the app code (git push → Netlify auto-deploy).
+2. Confirm the deploy is live (Netlify dashboard shows the new deploy published).
+3. Apply the database migration once you're ready — promptly is still good practice (it's what makes the three new endpoints functional and gets the counter back onto its primary, RPC-based path), but it is no longer a correctness requirement the way it was before today's fix.
+
+Do **not** apply the migration first — that one ordering constraint is the part that still matters.
+
+---
+
+## 2. Pre-flight verification (already done, listed here for traceability)
+
+- [x] Every other place in the codebase that reads `listings` was checked (not assumed) to confirm it already uses the service-role client or an RPC — `grep`'d across `app/`, `netlify/functions/`: every call site outside `/api/listings` and `/api/listings/count` already uses `supabaseAdmin`.
+- [x] The lights-counter gap above was found during this review (not after a break) and fixed: `get_active_listings_count()` added to the migration, `app/api/listings/count/route.ts` updated to call it.
+- [x] All four `SECURITY DEFINER` functions (`illumination_clusters_mid`, `illumination_points_in_view`, `get_listing_detail`, `search_listings`) plus the new `get_active_listings_count()` re-verified end-to-end against a fresh local Postgres+PostGIS instance running the **exact, current** migration file: `anon` succeeds through each function, `anon` is correctly denied direct `SELECT` on the raw table, `anon` plain INSERT (no RETURNING) still succeeds, `EXECUTE` is revoked from `PUBLIC` and granted only to `anon`/`authenticated`/`service_role` as intended. Local verification environment torn down afterward (no processes or databases left running).
+- [x] `search_listings` confirmed parameterized (uses the SQL function's typed arguments, not string concatenation) — no injection surface from the `q` input.
+- [x] Every `SECURITY DEFINER` function sets `search_path = public` explicitly (prevents a search-path-hijacking attack against a definer-rights function — the same class of bug this project already fixed once, in `flag_listing`).
+- [x] Clarified and fixed the CDN-caching question (§4 below) — the earlier fix was incomplete; it's now actually correct.
+- [x] **(2026-12-04 correction)** Lights counter made backward-compatible: tries `get_active_listings_count()`, falls back to the pre-Phase-B direct count if the RPC doesn't exist. Verified directly in both states against a local database — pre-migration (RPC missing, grant present): falls back correctly; post-migration (RPC present, grant revoked): uses the RPC, fallback path correctly denied.
+- [x] **(2026-12-04 correction)** Restore procedure verified end-to-end against disposable local databases — extensions (`CREATE EXTENSION postgis` must run *before* `pg_restore`, found by direct test), RLS (policy correctly captured and restored), table/function grants (confirmed `anon`'s revoked `SELECT` stays revoked through a restore; `EXECUTE` grants on every `SECURITY DEFINER` function come back correctly). Full detail: `docs/DATABASE_BACKUP_RECOVERY.md` §3.
+- [x] **(2026-12-04 correction)** Rollback split into a default **partial** rollback (undoes only the illumination/detail/search additions; explicitly leaves `anon`'s SELECT revoked and the counter RPC intact) and an explicitly-warned **full** rollback (also reopens the original direct-REST privacy exposure). Both tested against a local database — partial confirmed to preserve the revoke and the counter while removing the new functions/table/view/columns; full confirmed to restore the original grant as documented. See §5 below.
+- [x] `npx tsc --noEmit`, `npx eslint`, `npx next build` all pass clean on every touched file; the one pre-existing, unrelated lint error (`locationsMap` could be `const`) predates this work and was left alone.
+- [x] **(2026-12-04)** A full, current production database backup exists, is encrypted, and has been restore-tested (`docs/DATABASE_BACKUP_RECOVERY.md` §3.4) — data integrity and today's actual (pre-Phase-B) permission state both confirmed against a disposable local database. The daily schedule is installed and tested.
+- [x] **(2026-12-04)** The database password was reset after being accidentally exposed in this process's own terminal output during backup setup (unrelated to Phase B itself). Production functionality was independently confirmed unaffected immediately after: `GET /api/listings/count` returned the correct live count (608), `GET /api/listings?state=Oregon` returned correct real data, and the homepage/map both responded normally — consistent with the app never using the Postgres password directly (it authenticates via the Supabase REST API with the anon/service-role keys, a separate credential).
+
+---
+
+## 3. Deployment steps
+
+### Step A — Deploy application code (git push; your approval to push is separate from this document)
+Covers: the service-role switch on `/api/listings` GET, the POST insert restructuring, `force-dynamic` + `Netlify-Vary` on `/api/listings`, the three new endpoints (`/api/map/illumination`, `/api/listings/[id]`, `/api/search`), the updated `/api/listings/count`, the `MapPageClient.tsx` flag-gated mount effect (inert — the flag defaults off), and `netlify/functions/illumination-cache-refresh.mts`.
+
+**Before pushing, confirm in the Netlify dashboard that `NEXT_PUBLIC_ILLUMINATION_LAYER` is NOT set to `"1"` in production environment variables.** Leaving it unset (the default) means this deploy changes nothing about the live map's visible behavior — confirmed locally via `tsc`/`eslint`/`next build`, but genuinely confirming *no visible change* still requires your own look at the live site after this step, since there's no browser-automation tool available in this process to do that for you.
+
+### Step B — Confirm the deploy is live
+Check the Netlify dashboard for the published deploy, then independently load the production site and confirm the map, list view, and listing counter all still work exactly as before. This check is now valid regardless of whether the migration has run yet — the counter's fallback (§1) means it's expected to keep working correctly at this exact point, not just once Step C completes.
+
+### Step C — Apply the database migration
+Run `supabase/migrations/20261209_phase_b_illumination_layer.sql` against production (via the Supabase SQL editor, or `psql`/Supabase CLI with the production connection string — your call on tooling, your action either way: this process does not apply production migrations itself). No longer a race against a correctness window (§1) — apply it whenever you're ready, though promptly is still good practice.
+
+### Step D — Post-deploy verification (your participation — browser/live checks this process cannot perform itself)
+- [ ] `GET /api/listings?state=Washington` and `?state=California` return genuinely different, state-correct data (not Oregon's) — the actual confirmation the original CDN finding needs, now that the real fix (§4) is in place.
+- [ ] `GET /api/listings/count` still returns a correct count and the same `Cache-Control` header as before.
+- [ ] A direct Supabase REST call (anon key, no app code involved) against `/rest/v1/listings` now returns `403`/empty rather than raw rows — confirms the direct-REST bypass is actually closed in production, not just in the migration file.
+- [ ] Map, list view (desktop and mobile), state/county picker, filters, search, and direct links to listings all still work exactly as before.
+- [ ] The authenticated seeder edit flow (`/edit/[id]` for a listing you placed) still shows and lets you save `steward_email`/outreach fields correctly.
+
+---
+
+## 4. Caching clarification (your question #4, answered and corrected)
+
+**Short answer: `force-dynamic` does not, by itself, make Netlify's CDN vary its cache by query string — and the original "state caching" fix was therefore incomplete.** Confirmed against Netlify's own CDN-caching documentation (not assumed):
+
+- `export const dynamic = "force-dynamic"` only stops *Next.js* from statically optimizing a route, so the handler body actually re-executes and re-reads `searchParams` on every request. It says nothing to *Netlify's* CDN edge about how to key its cache.
+- By default, Netlify's CDN edge cache key **ignores the query string entirely** — this, not anything about `force-dynamic`, is the complete explanation for the original bug (`?state=Washington` and `?state=California` both served Oregon's cached response).
+- The actual fix is a second, independent mechanism: an explicit `Netlify-Vary: query=state` response header, telling the edge to key its cache by the `state` parameter specifically. Both pieces are now in `/api/listings`'s GET response. The same latent bug was also found and fixed in the new `/api/map/illumination` route before it ever shipped (it has four bbox params plus a zoom band, all now listed in its own `Netlify-Vary` header).
+- **Yes, reliable state-specific shared caching can be retained without added complexity** — this is exactly as simple as the original design intended, it just needed the one additional, correctly-named header. No architecture change, no new service, no extra round-trip.
+- **One caveat surfaced while checking this, worth flagging rather than fixing right now:** the illumination layer's bands 1–2 take raw, per-pixel viewport floats as cache-key inputs. Two different visitors' viewports will essentially never match exactly, so — even with the `Netlify-Vary` fix above making caching *correct* — genuine cross-visitor cache *sharing* at those bands won't materialize until the bbox itself is quantized to a shared grid before it reaches this route (the architecture document's own §4.2(a) design intent, not yet implemented at the HTTP layer — `snap_to_grid` today only shapes the returned cluster centers, not the request's cache key). This doesn't block the current deployment — nothing in production calls this route yet — but it's a real gap to close before this layer is ever turned on for real traffic, since it's exactly the caching benefit Phase B's cost case depends on at those zoom levels.
+- This cannot be fully verified locally either way — there's no CDN layer in dev — so Step D above includes the live check that actually confirms it.
+
+---
+
+## 5. Rollback procedure
+
+**Two different rollback scripts exist on purpose, and picking the right one matters — this is the correction from 2026-12-04, not a restatement of the original.** The original single rollback script restored `anon`'s original `SELECT` grant on `listings` as part of undoing everything else, which — if run while that script's implications aren't front of mind — silently reopens the exact direct-REST privacy exposure (`steward_email`, `outreach_notes`, `bounce_info`, `manual_outreach_at` readable via a raw Supabase REST call) that foundational fix #1 exists to close. The app would look completely fine; only a direct REST probe would reveal the hole is back.
+
+### 5.1 Default: partial rollback — use this unless you specifically need to undo foundational fix #1
+
+`supabase/rollbacks/20261209_phase_b_illumination_layer_PARTIAL_ROLLBACK.sql` drops only the genuinely new illumination/detail/search surface — `illumination_clusters_mid`, `illumination_points_in_view`, `get_listing_detail`, `search_listings`, `refresh_illumination_coarse_cache`, `snap_to_grid`, `cell_size_for_band`, the coarse cache table, the `illumination_points` view, and the `geom` columns/indexes. It **never touches** the `listings` SELECT grant and **never touches** `get_active_listings_count()` — structurally, not just by intent, since the one statement that would reopen the exposure simply isn't in the file.
+
+1. Run it against production.
+2. The currently-deployed app code stays safe and running throughout: GET/POST on `/api/listings` use the service-role client (unaffected), and the counter keeps working via its fallback (§1). Only the three brand-new, not-yet-linked endpoints stop working until the migration is reapplied or fixed.
+3. **Verified against a local database:** after applying the full migration then this partial rollback, `anon` is still correctly denied `SELECT` on `listings`, `get_active_listings_count()` still works for `anon`, and all the dropped objects are confirmed gone.
+
+### 5.2 Full rollback — only if you intend to undo foundational fix #1 too
+
+`supabase/rollbacks/20261209_phase_b_illumination_layer_FULL_ROLLBACK.sql` does everything the partial one does, **plus restores the original grant that includes `anon`/`authenticated` SELECT on `listings`.** Its header carries the same warning as here. Use this only when you've specifically decided to revert that far — not as a default "undo Phase B" action.
+
+1. Run it against production, understanding that it reopens the direct-REST exposure the moment it commits.
+2. If the intent is to go all the way back to the pre-Phase-B *app code* too (the version that reads `listings` with the anon client for GET), that app-code revert must happen in the same window — never leave the pre-Phase-B app code live while the migration (new grants) is still applied, and never leave the *current* app code live indefinitely with the original, permissive grant restored either, since that's the exposure sitting open with nothing enforcing field-level trimming except the application layer alone (the same single-layer-of-defense situation foundational fix #1 was built to avoid).
+3. **Verified against a local database:** confirmed this script restores `anon`'s direct `SELECT` on `listings` exactly as documented — i.e., confirmed the tradeoff is real, not just asserted.
+
+### 5.3 Scheduled refresh function
+
+If `netlify/functions/illumination-cache-refresh.mts` ever needs to be disabled quickly, Netlify's function dashboard lets you disable a specific scheduled function without a code deploy.
+
+---
+
+## 6. Summary of exactly what requires you, personally
+
+- Approving and pushing the app-code deploy (Step A) — this process does not push to `main` or trigger a deploy itself.
+- Confirming `NEXT_PUBLIC_ILLUMINATION_LAYER` is not set to `"1"` in Netlify's production environment.
+- Applying the database migration (Step C) — this process does not apply production migrations itself.
+- All of Step D's live/browser checks — no browser-automation tool is available in this process to perform these for you.
+- **Done:** the one-time backup setup, the first production backup, its restore test, and the recurring schedule are all complete and verified (`docs/DATABASE_BACKUP_RECOVERY.md` §2–3). Your database password and encryption passphrase never passed through this process as values, though the DB password was briefly exposed by an unrelated terminal-output accident during setup and was reset as a precaution — production was independently confirmed unaffected.
+- Still open, your call: finishing the `OFFSITE_SYNC_DIR` setup once Google Drive for Desktop is installed and signed in (`docs/DATABASE_BACKUP_RECOVERY.md` §2.4) — optional, off by default, not required before Phase B.
+- Choosing between the partial and full rollback script if a rollback is ever needed (§5) — this process can explain the tradeoff but the choice of which to run is yours.
+- The WebGL rendering wiring itself remains entirely unstarted and is not part of this deployment at all.

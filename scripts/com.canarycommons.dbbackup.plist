@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Daily launchd job for the backup script. Points at
+  ~/Canary-DB-Backups/backup_supabase_db.sh — a DEPLOYED COPY, not the
+  canonical scripts/backup_supabase_db.sh in this repo. This is
+  required, not a convenience: this repo lives under ~/Downloads,
+  which (like ~/Desktop and ~/Documents) is TCC-protected on modern
+  macOS — a process launched by launchd cannot read a script there at
+  all ("Operation not permitted"), even though the identical command
+  works fine run interactively from Terminal. Rather than grant Full
+  Disk Access to /bin/bash (a broad, standing system permission),
+  every script path this job touches was moved outside the protected
+  folders instead. See docs/DATABASE_BACKUP_RECOVERY.md §2.6.
+
+  WHENEVER scripts/backup_supabase_db.sh CHANGES IN THIS REPO, re-copy
+  it to ~/Canary-DB-Backups/backup_supabase_db.sh — that deployed copy
+  is the one actually executed, and will silently go stale otherwise:
+    cp scripts/backup_supabase_db.sh ~/Canary-DB-Backups/backup_supabase_db.sh
+
+  NOT loaded automatically by anything in this repo — see
+  docs/DATABASE_BACKUP_RECOVERY.md for the one-time install step
+  (which you run yourself: this creates a standing, persistent
+  scheduled task, which is the kind of change this project's process
+  asks to confirm with you first rather than enable silently).
+
+  Runs daily at 3:15am. Logs go to ~/Library/Logs/canary-db-backup.log
+  (not a protected folder) so a failed run is visible without digging
+  through Console.app.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.canarycommons.dbbackup</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-lc</string>
+    <string>/Users/Computer/Canary-DB-Backups/backup_supabase_db.sh</string>
+  </array>
+
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>15</integer>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>/Users/Computer/Library/Logs/canary-db-backup.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/Computer/Library/Logs/canary-db-backup.log</string>
+
+  <key>RunAtLoad</key>
+  <false/>
+</dict>
+</plist>
