@@ -6,8 +6,14 @@ const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
-// Always hit the database for a fresh count — this endpoint exists
-// specifically so launch-weekend polling never shows a stale number.
+// Fresh count, but shared across visitors within a short cache window
+// (see below) rather than hitting the database unconditionally — this
+// route handler still runs per-request (not statically optimized at
+// build time), it's the outgoing Cache-Control header, not this
+// directive, that now lets Netlify's CDN edge serve repeated polls
+// from cache. SUSTAINABLE_GROWTH_ARCHITECTURE.md §3.2: a modest delay
+// is explicitly acceptable for this counter, so every open tab no
+// longer needs to independently hit Supabase every 60 seconds.
 export const dynamic = "force-dynamic";
 
 // GET — count-only, same filter as /api/listings ("published/visible"),
@@ -26,6 +32,10 @@ export async function GET() {
 
   return NextResponse.json(
     { count: count ?? 0 },
-    { headers: { "Cache-Control": "no-store" } },
+    {
+      headers: {
+        "Cache-Control": "public, s-maxage=30, stale-while-revalidate=60",
+      },
+    },
   );
 }

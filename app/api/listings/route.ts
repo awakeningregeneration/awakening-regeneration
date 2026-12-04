@@ -96,13 +96,26 @@ async function geocodeLocation(params: {
 // clients actually read from this endpoint. Deliberately excludes
 // removal_token (a capability secret, never consumed by any public client)
 // and other internal-only columns (source, placed_by_seeder_id, do_not_list*,
-// normalized_name/address, outreach_started_at, last_outreach_at, created_at)
-// that no public client path reads.
+// normalized_name/address, outreach_started_at, last_outreach_at, created_at).
+//
+// Privacy cleanup (2026-12-08, SUSTAINABLE_GROWTH_ARCHITECTURE.md §3.1):
+// outreach_notes, bounce_info, and manual_outreach_at are operational
+// seeder-outreach fields with no public use and are never selected here
+// at all — they remain available only to the authenticated seeder path
+// (app/api/seeder/check-edit, which the edit page uses for the seeder's
+// own placed listings) and other admin/seeder surfaces that already
+// query them independently via the service-role client.
+//
+// steward_email IS selected here (a steward's public contact email is a
+// legitimate feature when offered), but is stripped from the response
+// below, per-row, whenever that listing's no_public_email is true — see
+// the POST-fetch filtering after this query, not a SELECT-time omission,
+// since whether to include it depends on each row's own flag.
 const PUBLIC_LISTING_FIELDS =
   "id, title, description, website, address, city, state, county, " +
   "category, practices, lng, lat, focus, invitation, status, flag_count, " +
   "image_url, steward_id, steward_email, no_public_email, outreach_status, " +
-  "bounce_info, outreach_methods, outreach_notes, manual_outreach_at";
+  "outreach_methods";
 
 // GET /api/listings[?state=Oregon]
 //
@@ -136,7 +149,21 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  const listings = data || [];
+  // Strip steward_email server-side whenever no_public_email is set —
+  // the flag must be enforced here, not left to the frontend to decide
+  // whether to render it. The field was already present in every
+  // response regardless of this flag before this fix; omitting it only
+  // when appropriate, rather than relying on client-side rendering, is
+  // the actual privacy boundary (see SUSTAINABLE_GROWTH_ARCHITECTURE.md
+  // §3.1 for the finding this closes).
+  const listings = (data || []).map((l) => {
+    if (l.no_public_email) {
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars -- destructured only to omit it
+      const { steward_email, ...rest } = l;
+      return rest;
+    }
+    return l;
+  });
 
   // Attach location rows for multi-location listings. Fetched
   // unconditionally (not scoped to this request's listing ids) —

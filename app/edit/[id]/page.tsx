@@ -321,6 +321,22 @@ function EditListingContent({ params }: Props) {
         if (seederData.isPlacingSeeder) {
           setEditMode("seeder_edit");
           if (seederData.handle) setSeederHandle(seederData.handle);
+          // The public /api/listings fetch above no longer carries
+          // outreach_notes/bounce_info/manual_outreach_at at all, and
+          // omits steward_email whenever no_public_email is set — see
+          // SUSTAINABLE_GROWTH_ARCHITECTURE.md §3.1. The placing
+          // seeder is authorized to see and correct all of these, so
+          // this authenticated response is the real source for them,
+          // overriding whatever the public fetch left blank. Without
+          // this, saving the form here could silently blank out a
+          // real steward_email in the database.
+          setSuggestedStewardEmail(seederData.steward_email || "");
+          setNoPublicEmail(seederData.no_public_email ?? false);
+          setOutreachStatus(seederData.outreach_status || null);
+          setBounceInfo(seederData.bounce_info || null);
+          setExistingMethods(seederData.outreach_methods || []);
+          setExistingNotes(seederData.outreach_notes || null);
+          setManualOutreachAt(seederData.manual_outreach_at || null);
         } else {
           // 2. Check if we have a valid steward edit session cookie
           const sessionRes = await fetch(
