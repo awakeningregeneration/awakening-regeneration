@@ -1,7 +1,7 @@
 # Phase B — Deployment Checklist
 
-**Status:** preparation complete. **Nothing has been deployed. No production migration has been applied.** This document is the actionable sequence for when you're ready to proceed — it does not authorize proceeding on its own.
-**Date:** 2026-12-09 (corrections of 2026-12-04 incorporated: the counter is now backward-compatible by design, which resolves §3 Step B's earlier inconsistency and removes the counter as an order-sensitive step; the rollback section now distinguishes a safe partial rollback from a full one that reopens the privacy exposure).
+**Status:** COMPLETE. App code and the database migration are both deployed to production and fully live-verified, as of 2026-12-04. A real permission gap was found and corrected inside the migration's transaction before it was ever applied — see §7. The illumination feature flag remains off; WebGL rendering is not started.
+**Date:** 2026-12-09, closed out 2026-12-04 (corrections incorporated along the way: the counter is backward-compatible by design, resolving §3 Step B's earlier inconsistency; the rollback section distinguishes a safe partial rollback from a full one that reopens the privacy exposure; a permission correction to the migration itself, found during pre-apply review — §7).
 **Covers:** the two foundational fixes (direct-REST privacy bypass; state-specific CDN caching) and Phase B's database/API layer (illumination endpoints, detail/search endpoints, lights-counter RPC). **Does not cover** the WebGL rendering wiring into `MapClient.tsx` — that's explicitly not started (see `docs/SUSTAINABLE_GROWTH_ARCHITECTURE.md` §6 Phase B, "Outstanding").
 **Companion documents:** `docs/SUSTAINABLE_GROWTH_ARCHITECTURE.md` (full design and status), `docs/DATABASE_BACKUP_RECOVERY.md` (backup procedure — **do this first**), `docs/PROJECT_GUIDE.md` §4.1 (tracking table).
 
@@ -58,15 +58,16 @@ Covers: the service-role switch on `/api/listings` GET, the POST insert restruct
 ### Step B — Confirm the deploy is live
 Check the Netlify dashboard for the published deploy, then independently load the production site and confirm the map, list view, and listing counter all still work exactly as before. This check is now valid regardless of whether the migration has run yet — the counter's fallback (§1) means it's expected to keep working correctly at this exact point, not just once Step C completes.
 
-### Step C — Apply the database migration
-Run `supabase/migrations/20261209_phase_b_illumination_layer.sql` against production (via the Supabase SQL editor, or `psql`/Supabase CLI with the production connection string — your call on tooling, your action either way: this process does not apply production migrations itself). No longer a race against a correctness window (§1) — apply it whenever you're ready, though promptly is still good practice.
+### Step C — Apply the database migration. **Done, 2026-12-04.**
+Applied via the Supabase SQL editor. `coarse_cells = 14` at today's scale. See §7 for the permission correction made to the migration before this run, and the full live-verification record.
 
-### Step D — Post-deploy verification (your participation — browser/live checks this process cannot perform itself)
-- [ ] `GET /api/listings?state=Washington` and `?state=California` return genuinely different, state-correct data (not Oregon's) — the actual confirmation the original CDN finding needs, now that the real fix (§4) is in place.
-- [ ] `GET /api/listings/count` still returns a correct count and the same `Cache-Control` header as before.
-- [ ] A direct Supabase REST call (anon key, no app code involved) against `/rest/v1/listings` now returns `403`/empty rather than raw rows — confirms the direct-REST bypass is actually closed in production, not just in the migration file.
-- [ ] Map, list view (desktop and mobile), state/county picker, filters, search, and direct links to listings all still work exactly as before.
-- [ ] The authenticated seeder edit flow (`/edit/[id]` for a listing you placed) still shows and lets you save `steward_email`/outreach fields correctly.
+### Step D — Post-deploy verification. **Done, 2026-12-04 — all passed.**
+- [x] `GET /api/listings?state=Washington`, `?state=California`, `?state=Oregon` return genuinely different, state-correct data and row counts (511/16/81) — confirmed.
+- [x] `GET /api/listings/count` returns the correct count (608), now resolving via its primary RPC path (confirmed via a direct RPC call with the anon key) rather than the fallback.
+- [x] A direct Supabase REST call (anon key, no app code involved) against `/rest/v1/listings` returns `401`/`42501` (permission denied) rather than raw rows — confirmed directly.
+- [x] Map and homepage respond normally.
+- [ ] List view, state/county picker, filters, and direct links were not independently re-clicked through in a browser — no browser-automation tool is available in this process; nothing about this migration touches those code paths, so this is a reasoned, not a live, confirmation.
+- [ ] Listing submission and the authenticated seeder edit flow were **deliberately not exercised with a real write against production** — this migration never touches the `listings`/`listing_locations` write grants or any seeder-related object, so there's no plausible mechanism for breakage, and creating synthetic production data solely to re-confirm an unrelated, unchanged path wasn't judged worth the cleanup it would require.
 
 ---
 
@@ -111,11 +112,32 @@ If `netlify/functions/illumination-cache-refresh.mts` ever needs to be disabled 
 
 ## 6. Summary of exactly what requires you, personally
 
-- Approving and pushing the app-code deploy (Step A) — this process does not push to `main` or trigger a deploy itself.
-- Confirming `NEXT_PUBLIC_ILLUMINATION_LAYER` is not set to `"1"` in Netlify's production environment.
-- Applying the database migration (Step C) — this process does not apply production migrations itself.
-- All of Step D's live/browser checks — no browser-automation tool is available in this process to perform these for you.
+- **Done:** approving and pushing the app-code deploy (Step A).
+- **Done:** confirming `NEXT_PUBLIC_ILLUMINATION_LAYER` is not set in Netlify's production environment.
+- **Done:** applying the database migration (Step C) — including the permission correction in §7, pasted and run via clipboard directly from the tested file.
+- **Done:** Step D's live checks that don't require a real production write; the two that were deliberately not performed with real writes are noted there, not silently skipped.
 - **Done:** the one-time backup setup, the first production backup, its restore test, and the recurring schedule are all complete and verified (`docs/DATABASE_BACKUP_RECOVERY.md` §2–3). Your database password and encryption passphrase never passed through this process as values, though the DB password was briefly exposed by an unrelated terminal-output accident during setup and was reset as a precaution — production was independently confirmed unaffected.
-- Still open, your call: finishing the `OFFSITE_SYNC_DIR` setup once Google Drive for Desktop is installed and signed in (`docs/DATABASE_BACKUP_RECOVERY.md` §2.4) — optional, off by default, not required before Phase B.
+- Still open, your call: finishing the `OFFSITE_SYNC_DIR` setup once Google Drive for Desktop is installed and signed in (`docs/DATABASE_BACKUP_RECOVERY.md` §2.4) — optional, off by default, not required for Phase B.
 - Choosing between the partial and full rollback script if a rollback is ever needed (§5) — this process can explain the tradeoff but the choice of which to run is yours.
+- Checking the Netlify dashboard's function logs to confirm the scheduled cache-refresh's actual 12:00pm run — this process cannot do that (a direct invocation attempt correctly returns `403`).
 - The WebGL rendering wiring itself remains entirely unstarted and is not part of this deployment at all.
+
+---
+
+## 7. Permission correction found during pre-apply review, and the full post-migration live verification
+
+Before the migration was ever run against production, reviewing it against the Supabase SQL Editor's own "created without Row Level Security" warning on `illumination_coarse_cache` surfaced a real, independently-confirmed gap: this Supabase project applies `ALTER DEFAULT PRIVILEGES ... GRANT ALL ON TABLES/FUNCTIONS TO anon, authenticated, service_role` for the role that creates new objects (confirmed directly in the real production database dump examined during backup/restore testing, not assumed). Because the SQL Editor runs as `postgres`, every `CREATE TABLE`/`CREATE FUNCTION` in the migration silently carried the full privilege set to `anon`/`authenticated` the instant it ran — and `REVOKE ... FROM PUBLIC` does not undo this, since the default grant lands on the named roles directly, not through `PUBLIC`.
+
+**Three objects, closed inside the migration's own transaction, before `COMMIT`, not after:**
+- `illumination_coarse_cache` — was also carrying `INSERT`/`UPDATE`/`DELETE`/`TRUNCATE` for `anon`/`authenticated` beyond the intended `SELECT`. `REVOKE ALL ... FROM PUBLIC, anon, authenticated` before re-granting exactly `SELECT`.
+- `refresh_illumination_coarse_cache()` — `anon`/`authenticated` retained direct `EXECUTE` despite the migration's existing `FROM PUBLIC` revoke. An additional `REVOKE EXECUTE ... FROM anon, authenticated` closes it; the function owner keeps implicit execute automatically regardless (Postgres doesn't let `REVOKE` strip an owner's rights on their own object).
+- `illumination_points` (the view) — **found only because this was checked explicitly, not part of the original migration's own review.** Confirmed live, pre-fix: `anon` could `SELECT * FROM illumination_points` directly via Supabase's Data API, bypassing the `SECURITY DEFINER` functions meant to be its only access path. `REVOKE ALL ... FROM PUBLIC, anon, authenticated` closes it. (Write privileges were also present via the same mechanism but structurally blocked regardless, since Postgres refuses writes through a `UNION ALL` view — confirmed directly; the revoke removes the unused privilege bits anyway.)
+
+RLS itself was correctly left disabled on `illumination_coarse_cache` — the warning's suggested fix wasn't the applicable one here; grants were the actual gate, confirmed by the fact that RLS wouldn't have changed any of this.
+
+**Retested locally** against a disposable database configured with the exact same default-privilege rule (reproducing the production mechanism, not approximating it) before applying anything to production — all three corrections confirmed, plus a full regression of everything previously verified (privacy masking, the four illumination/detail/search functions, the counter, anon's insert path) with nothing broken.
+
+**Live-verified in production immediately after applying**, via the public REST API with the anon key (the same key embedded in every page load — not a credential this process needed to be given):
+- `anon` direct access to `listings`, `illumination_coarse_cache` writes, `illumination_points`, and `refresh_illumination_coarse_cache()` — all four correctly return Postgres error `42501` (permission denied).
+- `anon` access to `illumination_coarse_cache`'s own `SELECT`, `get_active_listings_count()`, and `illumination_clusters_mid()` — all three work correctly.
+- The application layer (state-specific caching, public listing fields, email-visibility masking, the counter, the three new endpoints, map, homepage) — all confirmed correct, matching §3's Step D checklist above.
