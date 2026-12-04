@@ -5,6 +5,7 @@ import { isDomainMatch } from "@/app/lib/domainMatch";
 import { generateVerificationToken } from "@/app/lib/stewardshipTokens";
 import { sendStewardVerificationEmail } from "@/app/lib/emails/stewardVerification";
 import { getClientIp, hashIp, createRateLimiter } from "@/app/lib/rateLimit";
+import { randomUUID } from "crypto";
 
 import { normalizeState, normalizeCounty, normalizeCity, normalizeName } from "@/app/lib/normalize";
 
@@ -117,6 +118,29 @@ const PUBLIC_LISTING_FIELDS =
   "image_url, steward_id, steward_email, no_public_email, outreach_status, " +
   "outreach_methods";
 
+// Foundational fix (2026-12-08, Phase A verification finding #2): this
+// route never declared `dynamic = "force-dynamic"`. Confirmed live:
+// `?state=Washington` and `?state=California` were both served
+// Oregon's cached 511-row response.
+//
+// Revised 2026-12-09, against Netlify's own CDN-caching documentation
+// (not assumed): `force-dynamic` on its own only stops Next.js from
+// statically optimizing this route so the handler actually re-reads
+// `searchParams` on every request — it does NOT change what Netlify's
+// CDN edge uses as its cache key. By default, that cache key ignores
+// the query string entirely, which is the real, complete explanation
+// for the Oregon-for-every-state bug: every `?state=...` variant was
+// landing in the same cache entry regardless of this directive.
+// Varying the edge cache by `state` requires the separate
+// `Netlify-Vary: query=state` response header below — both halves
+// are required together; this directive alone was previously
+// (incorrectly) treated as sufficient. Full write-up:
+// docs/SUSTAINABLE_GROWTH_ARCHITECTURE.md. Still unverifiable
+// locally — there is no CDN layer in dev — and must be confirmed
+// against a real Netlify deploy (distinct `state` values returning
+// distinct, correctly-scoped data) before being trusted as fixed.
+export const dynamic = "force-dynamic";
+
 // GET /api/listings[?state=Oregon]
 //
 // Optional `state` query param scopes the result to one state — the
@@ -135,7 +159,14 @@ export async function GET(request: Request) {
   const normalizedStateParam =
     stateParam && stateParam.toLowerCase() !== "all" ? normalizeState(stateParam) : null;
 
-  let query = supabase.from("listings").select(PUBLIC_LISTING_FIELDS).eq("status", "active");
+  // Uses the service-role client, not the anon one — paired with the
+  // Phase B migration (foundational fix #1, Finding 1) that revokes
+  // anon's direct SELECT on `listings` entirely (closing the
+  // confirmed direct-Supabase-REST bypass of this route's own field
+  // filtering — see docs/SUSTAINABLE_GROWTH_ARCHITECTURE.md). Field
+  // trimming and the no_public_email filter below are unchanged;
+  // this only changes which key reads the rows in the first place.
+  let query = supabaseAdmin.from("listings").select(PUBLIC_LISTING_FIELDS).eq("status", "active");
   if (normalizedStateParam) {
     query = query.eq("state", normalizedStateParam);
   }
@@ -200,6 +231,18 @@ export async function GET(request: Request) {
   return NextResponse.json(enriched, {
     headers: {
       "Cache-Control": "public, s-maxage=30, stale-while-revalidate=60",
+      // `force-dynamic` above only makes Next.js execute this handler
+      // fresh per request — it does NOT make Netlify's CDN edge vary
+      // its cache key by query string; by default that cache key
+      // ignores the query string entirely (confirmed against
+      // Netlify's own documentation on CDN caching, not assumed), and
+      // that default is exactly what caused the original finding
+      // (?state=Washington and ?state=California both served Oregon's
+      // cached response). This header is the other required half of
+      // that fix, scoped to just `state` (the only query param this
+      // route reads) rather than the whole query string, so it never
+      // fragments the cache over an incidental tracking param.
+      "Netlify-Vary": "query=state",
     },
   });
 }
@@ -350,31 +393,44 @@ export async function POST(req: Request) {
       }
     }
 
-    const { data, error } = await supabase
-      .from("listings")
-      .insert([
-        {
-          title: title?.trim() || "",
-          description: description?.trim() || "",
-          website: website?.trim() || null,
-          address: [venue_name?.trim(), address?.trim()].filter(Boolean).join(", ") || null,
-          city: normalizedCity || null,
-          state: normalizedState || null,
-          county: normalizedCounty || null,
-          category,
-          practices: cleanPractices,
-          lng,
-          lat,
-          status: "active",
-          ...(image_url?.trim() && { image_url: image_url.trim() }),
-        },
-      ])
-      .select()
-      .single();
+    // The insert itself stays on the anon client, unchanged — this
+    // preserves whatever RLS behavior already governs this specific
+    // write path (never independently verified, so deliberately not
+    // touched here). What changes: no chained `.select()`, since that
+    // would require anon to also hold SELECT on `listings`, which the
+    // Phase B migration revokes (foundational fix #1, Finding 1). The
+    // id is generated here instead of left to the column default, so
+    // the created row can be looked up afterward via the service-role
+    // client without depending on anon SELECT at all.
+    const newListingId = randomUUID();
+    const { error } = await supabase.from("listings").insert([
+      {
+        id: newListingId,
+        title: title?.trim() || "",
+        description: description?.trim() || "",
+        website: website?.trim() || null,
+        address: [venue_name?.trim(), address?.trim()].filter(Boolean).join(", ") || null,
+        city: normalizedCity || null,
+        state: normalizedState || null,
+        county: normalizedCounty || null,
+        category,
+        practices: cleanPractices,
+        lng,
+        lat,
+        status: "active",
+        ...(image_url?.trim() && { image_url: image_url.trim() }),
+      },
+    ]);
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
+
+    const { data } = await supabaseAdmin
+      .from("listings")
+      .select()
+      .eq("id", newListingId)
+      .single();
 
     // ── Insert extra locations for multi-location listings ──
     const locationsPayload = body.locations;

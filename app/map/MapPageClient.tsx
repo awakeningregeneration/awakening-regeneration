@@ -13,6 +13,7 @@ import { readLastRegion, writeLastRegion } from "../components/useLastRegion";
 import FollowCampaignIntro from "../components/FollowCampaignIntro";
 import ShareMapButton from "../components/ShareMapButton";
 import { useLightsCount } from "../components/useLightsCount";
+import { ILLUMINATION_LAYER_ENABLED } from "../components/mapIlluminationConfig";
 import { useIsMobile } from "../lib/useIsMobile";
 import { californiaCounties } from "@/data/californiaCounties";
 import { allCounties } from "@/data/allCounties";
@@ -416,7 +417,18 @@ export default function MapPage() {
       }
     }
 
-    void ensureStateLoaded(resolvedState);
+    // With the illumination layer on, this passive mount-time run must
+    // NOT trigger the full-state fetch on its own — per
+    // docs/SUSTAINABLE_GROWTH_ARCHITECTURE.md §4.3, retrieval here is
+    // driven by intentional use, not by the presence of the controls.
+    // Every OTHER call to ensureStateLoaded in this file (handleGoHome,
+    // handlePinSelect, the two RegionSelector onStateChange handlers)
+    // fires from an explicit user action and is deliberately left
+    // unconditional — only this passive, run-on-every-mount path is
+    // gated. With the flag off (today's default), this is unchanged.
+    if (!ILLUMINATION_LAYER_ENABLED) {
+      void ensureStateLoaded(resolvedState);
+    }
     urlSyncRanOnceRef.current = true;
   }, [searchParams, ensureStateLoaded]);
 
