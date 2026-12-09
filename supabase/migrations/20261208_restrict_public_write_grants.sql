@@ -35,17 +35,29 @@
 -- fully sufficient on its own, since PostgREST/Postgres check
 -- table-level grants before RLS is ever evaluated; an attempted
 -- insert now fails at the grant check and never reaches the policy.
--- Dropping them was tried and reverted after local testing caught a
--- real regression: on search_logs and constellation_submissions,
--- the INSERT policy was the ONLY policy on the table, so dropping it
--- left RLS enabled with zero policies -- which silently hides every
--- row from anon's SELECT too (RLS-enabled-with-no-matching-policy
--- denies by returning zero rows, not an error), even though the
--- SELECT grant itself was never touched. Confirmed directly: anon's
--- SELECT on search_logs went from correctly returning real rows to
--- silently returning none. The REVOKE alone, with the policies left
--- in place as now-unreachable dead code, has none of this risk and
--- is the smaller, more conservative change regardless.
+--
+-- Dropping them was tried first and reverted. The original reasoning
+-- for reverting, written here before it was itself re-checked, was
+-- wrong on one specific point and is corrected now rather than left
+-- inaccurate: on search_logs and constellation_submissions, the
+-- INSERT policy was the ONLY policy on the table, so dropping it
+-- left RLS enabled with zero policies for the table -- which denies
+-- SELECT for anon too (RLS-enabled-with-no-matching-policy returns
+-- zero rows, not an error), regardless of the SELECT grant. This was
+-- first read as a regression caused by the drop. A later, dedicated
+-- check against a truly untouched backup -- no migration, no policy
+-- drop, nothing -- showed anon's SELECT on both tables already
+-- returned zero rows before any change tonight: neither table ever
+-- had a SELECT policy, only the INSERT one. So dropping it would not
+-- have changed anon's SELECT behavior on these two tables at all.
+-- listings and listing_locations were never at risk of this either
+-- way -- each has its own separate, independently-defined "Public
+-- read ..." SELECT policy, unaffected by dropping a different,
+-- named INSERT policy on the same table. Grants-only is still kept
+-- here as the smaller, more conservative change -- it simply isn't
+-- true that the alternative was caught breaking something live.
+-- Whether to drop these four now-unreachable policies after all is
+-- queued for the next hardening pass, not decided here.
 --
 -- Does not touch spatial_ref_sys or any other PostGIS object --
 -- untouched pending Supabase Support (ticket SU-588190).
