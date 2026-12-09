@@ -1,5 +1,7 @@
 # Bulk Placement JSON Reference
 
+> **Superseded for JSON schema, categories/practices, and multi-location behavior — see `SEEDING_GUIDE.md`.** Verified against the live code 2026-12-09: this file's "27 practices" list is stale (33 are actually valid) and its claim that `locations` arrays are unsupported/ignored in bulk placement is no longer true — the bulk tool does support multi-location ("same team") placements. This file is kept for its historical framing; `SEEDING_GUIDE.md` is the canonical, current reference.
+
 The bulk placement tool lives at `/[handle]/place/bulk` (e.g.,
 `/ren/place/bulk`). It accepts a JSON array of listing objects
 pasted into a textarea, parses them into editable review cards,

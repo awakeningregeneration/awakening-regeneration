@@ -20,6 +20,8 @@ Organic, Regenerative, Permaculture, Fair Trade, Biodegradable, Compostable, Rec
 
 ## 3. Bulk JSON Structure
 
+> **Superseded — see `SEEDING_GUIDE.md` for the current, verified JSON schema, the full 33-practice vocabulary (this section's 27 is stale), multi-location/group-listing examples, and the county-seeding workflow.** Sections 1–2 above (qualifying criteria, research checklist) are unaffected and remain the reference for that topic.
+
 Bulk placement happens at `/[handle]/place/bulk` — paste a JSON array (max 50 items), reviewed as editable cards, placed one at a time via `/api/seeder/place-listing`.
 
 ### Example
