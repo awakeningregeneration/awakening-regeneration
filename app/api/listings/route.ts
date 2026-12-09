@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/app/lib/supabaseAdmin";
 import { isDomainMatch } from "@/app/lib/domainMatch";
 import { generateVerificationToken } from "@/app/lib/stewardshipTokens";
@@ -9,13 +8,9 @@ import { randomUUID } from "crypto";
 
 import { normalizeState, normalizeCounty, normalizeCity, normalizeName } from "@/app/lib/normalize";
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 // Server-only geocoding token — never bundled to the browser, distinct
 // from NEXT_PUBLIC_MAPBOX_TOKEN which is scoped to map display only.
 const mapboxToken = process.env.MAPBOX_GEOCODING_TOKEN!;
-
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 // Human-scale generous, machine-scale blocking: a real person adding
 // several real businesses in one sitting (one every few minutes) will
@@ -393,17 +388,23 @@ export async function POST(req: Request) {
       }
     }
 
-    // The insert itself stays on the anon client, unchanged — this
-    // preserves whatever RLS behavior already governs this specific
-    // write path (never independently verified, so deliberately not
-    // touched here). What changes: no chained `.select()`, since that
-    // would require anon to also hold SELECT on `listings`, which the
-    // Phase B migration revokes (foundational fix #1, Finding 1). The
-    // id is generated here instead of left to the column default, so
-    // the created row can be looked up afterward via the service-role
-    // client without depending on anon SELECT at all.
+    // Switched from the anon client to the service-role client
+    // (2026-12-08): a direct `POST /rest/v1/listings` call with just
+    // the public anon key could insert a row straight into the table,
+    // bypassing every check this route performs above (rate limiting,
+    // geocode/state cross-validation, duplicate-location checking, the
+    // "at least one category" rule) — found during a Security Advisor
+    // review, confirmed live. The companion migration revokes anon's
+    // and authenticated's INSERT/UPDATE/DELETE/TRUNCATE on `listings`
+    // entirely; this route is the only place in the codebase that
+    // still needed that grant (traced every write site first — every
+    // other insert/update already used the service-role client). No
+    // chained `.select()`, matching the existing pattern since
+    // foundational fix #1: the id is generated here instead of left to
+    // the column default, so the created row can be looked up
+    // afterward without a RETURNING clause.
     const newListingId = randomUUID();
-    const { error } = await supabase.from("listings").insert([
+    const { error } = await supabaseAdmin.from("listings").insert([
       {
         id: newListingId,
         title: title?.trim() || "",
